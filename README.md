@@ -43,4 +43,4 @@ python -m venv .venv
 - 本机源码仓库：`.`。`v1.0.4` 是初次接入时的桥接版本，不是 Pi、Orca 或 Freehand 的版本号。
 - Orca 调用 `%LOCALAPPDATA%\Programs\FreehandOrca\FreehandOrca.exe`，而非仓库里的开发副本。Git 提交、切换分支、打标签或重新构建均不会改变运行中的安装版本。发布时需要单独部署并验证。
 - `dist` 只存本机构建产物，不纳入 Git。再次构建请提供一个新目录，例如 `python -I -B build_windows.py dist/candidate`。
-- [更新后的兼容检查及自动维护方案](docs/compatibility.md)（设计说明，目前不含自动更新服务）。
+- [更新后的兼容检查及自动维护方案](docs/compatibility.md)（内置本地自检，无常驻服务）。

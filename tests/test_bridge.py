@@ -148,6 +148,16 @@ class BridgeTests(unittest.TestCase):
                 self.assertEqual(result[-2]['messages'][-1]['stopReason'],'error')
                 self.assertFalse(c.ask('get_state')['isStreaming'])
 
+    def test_unknown_schema_fails_without_replay(self):
+        with self.start() as c:
+            out=c.prompt('future-schema')
+            self.assertIn('UNSUPPORTED_SCHEMA',out[-2]['messages'][-1]['errorMessage'])
+            self.assertNotIn('BRIDGE_1_OK', str(out))
+            self.assertFalse(out[-2]['willRetry'])
+        logs=list((self.home/'sessions').glob('*/inputs.jsonl'))
+        self.assertEqual(len(logs),1)
+        self.assertEqual(len(logs[0].read_bytes().splitlines()),1)
+
     def test_abort(self):
         with self.start() as c:
             c.ask('prompt', message='pause')

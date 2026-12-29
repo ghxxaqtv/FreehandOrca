@@ -18,17 +18,16 @@ import threading
 import time
 import uuid
 
-VERSION = '1.1.0'  # version of this adapter, not an installed Pi version
-FREEHAND = [str((Path(os.environ.get('LOCALAPPDATA') or Path.home() / 'AppData/Local') / 'Programs/Freehand/resources/freehand/freehand.exe'))]
+# -I omits the script directory. Never search the user's workspace for bridge modules.
+if not getattr(sys, 'frozen', False):
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fhbridge import VERSION, compat
+from fhbridge.compat import SID, read_json
+
 HOME = Path(os.environ.get('FREEHAND_HOME') or Path.home() / '.freehand').resolve()
 ROOT = HOME / 'orca-bridge' / 'sessions'
-SID = re.compile(r'[0-9]{8}-[0-9]{6}-[0-9a-f]{6}')
 TAG = 'freehand.orca.v1'
 LEVELS = ('low', 'medium', 'high', 'xhigh', 'max')
-LIMITS = {'--tools', '-t', '--no-tools', '-nt', '--no-builtin-tools', '-nbt',
-          '--exclude-tools', '-xt', '--no-mcp', '--no-session'}
-
-
 def now():
     return int(time.time() * 1000)
 
@@ -39,22 +38,6 @@ def stamp():
 
 def line(value):
     return (json.dumps(value, ensure_ascii=False, separators=(',', ':'), allow_nan=False) + '\n').encode('utf-8')
-
-
-def read_json(file):
-    with file.open('r', encoding='utf-8-sig') as src:
-        return json.load(src)
-
-
-def child_env():
-    # Only Freehand resolves credentials. No Pi contact, hooks, session or prompt variables.
-    env = {k: v for k, v in os.environ.items() if not k.upper().startswith(('PI_', 'ORCA_PI_', 'FREEHAND_SESSION'))}
-    if getattr(sys, 'frozen', False):
-        # Freehand Desktop embeds a different Python runtime. Do not hand it our unpack directory.
-        env = {k: v for k, v in env.items() if not k.upper().startswith('_PYI_')}
-        env['PYINSTALLER_RESET_ENVIRONMENT'] = '1'
-    env.update(FREEHAND_HOME=str(HOME), PYTHONUTF8='1', PYTHONIOENCODING='utf-8')
-    return env
 
 
 def stop_tree(p):
@@ -293,11 +276,11 @@ class Run:
         self.emit('turn_start')
 
     def record(self, ev):
-        kind = ev['type']
+        kind = compat.validate_event(ev, self.session_seen)
         if self.result is not None:
             raise ValueError('Unexpected event after final result.')
         if kind == 'session':
-            if ev.get('schema') != 1 or self.session_seen or bool(self.log.sid) != ev['resumed']:
+            if bool(self.log.sid) != ev['resumed']:
                 raise ValueError('Unexpected Freehand session handshake.')
             self.session_seen = True
             if not self.log.sid or self.log.sid != ev['id']:
@@ -337,7 +320,8 @@ class Run:
 
 
 class Bridge:
-    def __init__(self, args):
+    def __init__(self, args, command=None):
+        self.command = command
         self.readonly = args.restricted
         cfg = read_json(HOME / 'config.json')
         model_id = cfg.get('model')
@@ -426,9 +410,15 @@ class Bridge:
                 raise ValueError('A non-empty text message is required.')
             if self.log.sid:
                 self.log.check_cwd(self.log.sid)
+            # Only a real, permitted turn probes the installed Freehand. No model calls for probes.
+            if self.command is None:
+                exe, _ = compat.preflight(HOME)
+                command = [str(exe)]
+            else:
+                command = self.command
             self.cancel.clear()
             self.busy = True
-            self.worker = threading.Thread(target=self.run, args=(text,), name='freehand')
+            self.worker = threading.Thread(target=self.run, args=(text, command), name='freehand')
             return {'disposition':'started'}
         raise ValueError('Unsupported RPC operation in the Freehand adapter.')
 
@@ -443,18 +433,18 @@ class Bridge:
             if req.get('type') == 'prompt':
                 self.worker.start()
 
-    def run(self, text):
+    def run(self, text, command):
         run = Run(self)
         p, error, code = None, None, None
         try:
             run.begin(text)
-            args = [*FREEHAND, '-p', '-', '--json', '--model', self.model['id'], '--effort', self.log.level]
+            args = [*command, '-p', '-', '--json', '--model', self.model['id'], '--effort', self.log.level]
             if self.log.sid:
                 args += ['--resume', self.log.sid]
             with self.lock:
                 if self.cancel.is_set():
                     return
-                p = self.child = subprocess.Popen(args, shell=False, env=child_env(), cwd=self.log.cwd,
+                p = self.child = subprocess.Popen(args, shell=False, env=compat.child_env(HOME), cwd=self.log.cwd,
                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                         creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0,
                         start_new_session=os.name!='nt')
@@ -502,15 +492,17 @@ class Bridge:
                 self.log.file.close()
 
 
-def main():
-    if os.name == 'nt' and getattr(sys, 'frozen', False):
-        # Undo the bootloader's process-wide DLL search directory before launching external CLIs.
-        import ctypes
-        if not ctypes.windll.kernel32.SetDllDirectoryW(None):
-            raise ctypes.WinError()
+def main(command=None):
+    compat.prepare_process()
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('--version', '-v', action='version', version=VERSION)
-    parser.add_argument('--mode', choices=['rpc'], required=True)
+    modes = parser.add_mutually_exclusive_group(required=True)
+    modes.add_argument('--mode', choices=['rpc'])
+    modes.add_argument('--locate', action='store_true', help='List local CLI candidates without running them')
+    modes.add_argument('--set-freehand', type=Path, metavar='ABSOLUTE_EXE', help='Verify and pin a trusted Freehand CLI')
+    modes.add_argument('--doctor', action='store_true', help='Read-only diagnostics, no model calls')
+    parser.add_argument('--check-orca', action='store_true', help='Also query the active Orca model catalog')
+    parser.add_argument('--json', action='store_true', help='Machine-readable maintenance result')
     parser.add_argument('--session')
     parser.add_argument('--model')
     parser.add_argument('--provider', choices=['freehand'])
@@ -525,9 +517,24 @@ def main():
     parser.add_argument('--no-builtin-tools','-nbt', action='store_true')
     parser.add_argument('--exclude-tools','-xt')
     args = parser.parse_args()
-    args.restricted = any(opt.split('=',1)[0] in LIMITS for opt in sys.argv[1:])
+    if args.check_orca and not args.doctor:
+        parser.error('--check-orca requires --doctor')
+    if not args.mode:
+        try:
+            if args.doctor:
+                info = compat.doctor(HOME, check_orca=args.check_orca)
+            elif args.locate:
+                info = compat.locate(HOME)
+            else:
+                info = compat.configure(HOME, args.set_freehand)
+        except (OSError, ValueError) as exc:
+            info = {'ok':False, 'errors':[getattr(exc, 'code', 'IO_FAILED')]}
+        print(json.dumps(info, indent=None if args.json else 2))
+        sys.exit(0 if info.get('ok', True) else 1)
+    args.restricted = bool(args.no_tools or args.no_builtin_tools or args.no_session or args.no_mcp
+                           or args.tools is not None or args.exclude_tools is not None)
     try:
-        Bridge(args).serve()
+        Bridge(args, command).serve()
     except (ValueError, OSError, KeyError, KeyboardInterrupt) as err:
         sys.exit('Freehand bridge: ' + str(err))
 

@@ -1,26 +1,28 @@
-# 更新后如何判断桥接仍然可用
+# 兼容性维护
 
-## 目前可手动执行的检查
+## 自动检查（v1.2.0 起）
 
-在仓库目录用 PowerShell 运行：
+没有后台进程、计划任务或收费探测。首次允许发送的真实文本请求会在启动 Freehand 前，在已选的 CLI 目录运行 `--version`、`--help` 检查 `-p -`、`--json`、`--model`、`--effort` 和 `--resume`，并尝试读取本机 Orca 版本。缓存位置为 `$FREEHAND_HOME/orca-bridge/compatibility.json`（默认主目录 `.freehand`）。桥接器版本、CLI 路径、文件大小或修改时间变化会使缓存失效。模型列表和受限启动不触发这一步。时间戳没有改变的原地替换可以用 `--doctor` 强制复查。
+
+每轮检查 Freehand 的 `session` 事件格式、schema、完整会话 ID、续聊标记和所在工作区。当前只确认了 schema 1；不认识的协议会中止，不猜测、不自动重发、不改用 Pi。CLI 可能在给出首个事件时已经开始执行，检查失败后也应先查看工作区。版本号变化不等于协议不兼容。
+
+## 手动诊断（PowerShell）
+
+在存放候选 EXE 的目录运行：
 
 ```powershell
-& "$env:LOCALAPPDATA\Programs\FreehandOrca\FreehandOrca.exe" --version
-& '%LOCALAPPDATA%\Programs\Freehand\resources\freehand\freehand.exe' --version
-orca --version
-python -I -B tests/test_bridge.py -v
-orca agent models --agent pi --json
+.\FreehandOrca.exe --locate --json
+.\FreehandOrca.exe --doctor --json
+.\FreehandOrca.exe --doctor --check-orca --json
 ```
 
-- 前三项分别确认安装的启动器、Freehand CLI 和 Orca 能启动。启动器和同目录的适配器必须成对保留。
-- 离线测试使用仓库代码及模拟 Freehand，不请求真实模型，也不代表新版 Freehand 的事件协议已经通过验证。
-- 模型查询验证 Orca 的 Pi 入口能列出 `freehand/` 开头的模型。换了默认模型后后缀可能变化。探测通过只说明可以发现模型，不保证能发送消息或续聊。
-- 完整验证需在独立目录新建 Pi Chat，先发一个随机标记，再不含标记地询问它，并检查是否成功续聊。真实对话会消耗额度，不在默认自检中执行。
+默认不调用模型，不写入配置。`--check-orca` 会额外询问正在运行的本机 Orca 的 Pi 模型目录；若 Pi 的命令已改回原版，探测的也是原版。它检查的是**当前安装的入口**，而非证明新候选 EXE 已被 Orca 启用。当前支持本机默认 Windows Orca 安装目录，未检测到时报告 `ORCA_VERSION_UNKNOWN`。版本检查失败或选项缺失返回非零。`--doctor` 不能证明完成了一轮模型调用。
 
-## 自动兼容维护的建议设计（尚未实现）
+- `CLI_MISSING` / `CLI_CONFIG`：运行 `--locate`，手动核实来源，确认后才执行 `FreehandOrca.exe --set-freehand '%LOCALAPPDATA%\Programs\Freehand\resources\freehand\freehand.exe'`。只接受明确、绝对的本机 CLI 路径。路径记录在 `orca-bridge/cli.json`，不会搜索项目或 PATH 里的同名文件。候选不会自动执行。`--set-freehand` 会启动指定的程序，请勿选择不可信文件。
+- `MODEL_CONFIG`：请在 Freehand 内选择模型。`CLI_FLAGS` / `VERSION_UNKNOWN`：检查官方参数和版本；不要将不兼容程序强行加入缓存。
+- `PI_ENTRY_CHANGED` / `ORCA_DISCOVERY_FAILED`：检查 Orca 是否运行、主机选择是否正确、Pi 的命令和 Chat 模式是否保持不变。不会自动改写 Orca 设置。
+- `UNSUPPORTED_SCHEMA` / `MISSING_HEADER` / `SESSION_IDENTITY`：暂停操作并检查 Freehand 版本，补充脱敏的协议样本和回归测试后再升级。不要直接重发任务。
 
-1. **触发**：在首次启动、版本变化或指定的手动检查时运行，不需要常驻服务。记录版本、路径、测试结果，不收集提示词、会话正文和密钥。Orca 已经无法启动桥接时，靠外部手动检查发现此类故障。
-2. **诊断**：分别检查启动器和 Python、Freehand CLI 的路径和必要参数、Orca 的模型发现，以及离线事件回放。区别“找不到程序”“命令被重置”“协议变化”；不要把版本号变化本身视作故障。
-3. **已知变化**：只有对已经支持并测试过的事件格式，才自动选择匹配的解析器。程序移动时先展示候选路径，经核实再切换，不执行工作区里偶然同名的程序。
-4. **未知变化**：例如新版本不再返回 `schema: 1`，或修改了会话 ID 规则。停止不兼容的操作并报告原因；不猜测 ID，不自动重发可能已经执行过的任务，不静默改用 Pi。用脱敏样本增加回归测试后再发布。
-5. **回退**：部署候选版本前保留上一套启动器和脚本，验证失败可切回。Git 标签用于找回源码，不能自动替换已安装文件。若是上游软件破坏了兼容性，回退桥接器未必能解决，可能需要适配新版或经用户确认回退上游。
+## 验收范围
+
+在仓库运行 `python -I -B -m unittest discover -s tests -v` 可以离线回放模拟协议，不使用真实模型。完整验证需在独立目录新建 Pi Chat：先发随机标记，再不含标记地询问它。真实对话会消耗额度，不在自动检查中执行。Git 标签保存源码，不能自动替换已安装文件。如果上游已经不兼容，回退桥接也未必能解决。

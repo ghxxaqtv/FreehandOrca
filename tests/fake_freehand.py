@@ -26,7 +26,7 @@ record = root / 'inputs.jsonl'
 with record.open('a', encoding='utf8') as out:
     print(json.dumps({'text':text,'args':sys.argv[1:]}),file=out)
 turn = len(record.read_bytes().splitlines())
-emit(type='session', schema=1, resumed=resume, id=sid, path=str(root), version='test')
+emit(type='session', schema=2 if text=='future-schema' else 1, resumed=resume, id=sid, path=str(root), version='test')
 emit(type='model_call',turn=turn)
 if text == 'pause':
     time.sleep(80)
