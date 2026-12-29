@@ -42,7 +42,7 @@ def checked(exe, *argv):
     return value
 
 
-def workers(orca):
+def workers(orca, bridge_only=False):
     # Local CLI only; never read chats or send messages. Do not assume that an inaccessible host is idle.
     catalog = checked(orca, 'agent', 'list', '--environment', 'local')['result']
     require(not catalog['truncated'], 'Incomplete Orca agent list')
@@ -51,6 +51,7 @@ def workers(orca):
         row['orcaSessionId'] or row.get('paneKey') or 'unknown'
         for row in rows
         if 'working' in (row['state'], row.get('mainAgentState'))
+        and (not bridge_only or row['agent'] in ('pi', 'freehand'))
     }
 
 
@@ -65,16 +66,16 @@ def active_turn():
     return run([ps, '-NoProfile', '-NonInteractive', '-Command', script])['turns'] > 0
 
 
-def idle(orca):
-    return not workers(orca) and not active_turn()
+def idle(orca, bridge_only=False):
+    return not workers(orca, bridge_only) and not active_turn()
 
 
-def wait_idle(orca, seconds):
+def wait_idle(orca, seconds, bridge_only=False):
     start = time.monotonic()
     quiet = None
     previous = None
     while True:
-        clear = idle(orca)
+        clear = idle(orca, bridge_only)
         now = time.monotonic()
         if clear:
             if quiet is None:
@@ -137,7 +138,7 @@ def replace_idle(old, staged, saved):
             raise
 
 
-def migrate(source, dest, orca, seconds):
+def migrate(source, dest, orca, seconds, bridge_only=False):
     import msvcrt
 
     require(source != dest and dest.resolve() == dest and not dest.is_junction(), 'Unexpected install location')
@@ -148,7 +149,7 @@ def migrate(source, dest, orca, seconds):
         work = Path(scratch) / 'staging'
         shutil.copytree(source, work)
         require(sha(source / EXE) == sha(work / EXE) and preflight(work) == new, 'Staging mismatch')
-        wait_idle(orca, seconds)
+        wait_idle(orca, seconds, bridge_only)
         legacy = dest / '.fh-versions'
         with (legacy / 'deploy.lock').open('r+b') as lock:
             msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
@@ -167,7 +168,7 @@ def migrate(source, dest, orca, seconds):
                 for name in ('versions', 'active.json', 'deploy.lock'):
                     os.rename(work / name, dest / name)
                     transferred.append(name)
-                require(idle(orca), 'A task started during migration; version did not change')
+                require(idle(orca, bridge_only), 'A task started during migration; version did not change')
                 replace_idle(
                     dest / EXE, work / EXE, dest / f'FreehandOrca-1.5.0-running-{uuid.uuid4().hex[:10]}.exe'
                 )
@@ -196,6 +197,11 @@ if __name__ == '__main__':
     ap.add_argument('package', type=Path)
     ap.add_argument('--apply', action='store_true', help='Without this flag, validate and report only.')
     ap.add_argument('--timeout', type=int, default=1800, help='Maximum seconds to wait for a 20s quiet window.')
+    ap.add_argument(
+        '--bridge-only',
+        action='store_true',
+        help='Wait for Pi/Freehand only. Still check active bridge worker processes.',
+    )
     args = ap.parse_args()
     paths = Path(os.environ['LOCALAPPDATA']) / 'Programs'
     host = paths / 'orca/resources/bin/orca.exe'
@@ -203,9 +209,9 @@ if __name__ == '__main__':
     src = args.package.resolve()
     try:
         if args.apply:
-            migrate(src, target, host, args.timeout)
+            migrate(src, target, host, args.timeout, args.bridge_only)
         else:
             assert_original(target, src)
-            print(json.dumps(dict(candidate=preflight(src), idle=idle(host), changed=False)))
+            print(json.dumps(dict(candidate=preflight(src), idle=idle(host, args.bridge_only), changed=False)))
     except (OSError, KeyError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         sys.exit(f'Migration stopped: {exc}')

@@ -62,4 +62,6 @@ python -I -B migrate_launcher.py dist\managed-v1                          # 只�
 python -I -B migrate_launcher.py dist\managed-v1 --apply --timeout 7200   # 显式授权后执行
 ```
 
+默认等待所有本地 Orca 任务。若只需等待使用桥接器的 Pi / Freehand，在命令末尾加 `--bridge-only`，此时其他 Agent 的任务不会阻止迁移，仍核对实际执行进程。
+
 一次性迁移在本地检查 Orca 和 Freehand 进程，连续空闲 20 秒才替换入口；状态未知、等待超时或切换前新任务介入时不改入口。保留 `.fh-versions` 的旧备份和仍在使用的旧进程镜像。安装后检查真实 Orca 模型探测；若检查失败，通过新入口切回 v1.5.0。迁移不修改 Orca 数据库、工作区或原生会话。

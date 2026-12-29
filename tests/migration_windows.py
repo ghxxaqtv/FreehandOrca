@@ -29,6 +29,23 @@ class Migrate(unittest.TestCase):
         )
         (self.legacy / 'deploy.lock').touch()
 
+    def test_bridge_only_checks_pi_and_orphaned_turns(self):
+        row = dict(agent='antigravity', state='working', orcaSessionId='test')
+        catalog = dict(result=dict(agents=[row], truncated=False))
+        with (
+            patch.object(bridge, 'checked', return_value=catalog),
+            patch.object(bridge, 'active_turn', return_value=False) as guard,
+        ):
+            self.assertFalse(bridge.idle(None))
+            self.assertTrue(bridge.idle(None, bridge_only=True))
+            row['agent'] = 'pi'
+            self.assertFalse(bridge.idle(None, bridge_only=True))
+            row['state'] = 'done'
+            guard.return_value = True
+            self.assertFalse(bridge.idle(None, bridge_only=True))
+            guard.return_value = False
+            self.assertTrue(bridge.idle(None, bridge_only=True))
+
     def test_quiet_period_resets(self):
         conditions = [True, True, False, True, True, True, True, True, True]
         with (
