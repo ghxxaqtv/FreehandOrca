@@ -140,7 +140,8 @@ def create_agent(module, folder, extra):
 
 
 class Delivery:
-    def __init__(self, agent):
+    def __init__(self, agent, check_project=None):
+        self.check_project = check_project
         self.agent = agent
         self.lock = threading.Lock()
         self.messages = []
@@ -163,11 +164,31 @@ class Delivery:
                     self.cancelled = True
                     self.agent.cancel()
                     return
+                if req['op'] == 'check' and self.check_project:
+                    # Reuse the running interpreter. Nothing is enqueued by this preflight.
+                    try:
+                        allowed = self.check_project()
+                    except (KeyError, ValueError, TypeError, OSError, RuntimeError):
+                        allowed = False
+                    emit('policy', trusted=bool(allowed), ticket=req['ticket'])
                 if req['op'] == 'steer':
                     parts = context.image_items(req['images'])
                     with self.lock:
                         self.messages.append(req)
                     self.agent.queue_message(req['text'], parts)
+
+    def unused(self):
+        # Do not retry on the mere absence of an acknowledgement. Only return messages
+        # positively removed from the native inbox, including any duplicate-text inputs.
+        with self.lock:
+            pending = self.agent.take_pending()
+            if len(pending) != len(self.messages):
+                return []
+            if any(
+                q != (msg['text'], context.image_items(msg['images'])) for q, msg in zip(pending, self.messages)
+            ):
+                return []
+            return [msg['ticket'] for msg in self.messages]
 
     def observe(self, kind, data):
         if kind == 'stream' and data.get('event') == 'response.output_text.delta':
@@ -234,7 +255,7 @@ def hosted(home, req):
             emit('result', status='error', summary='Check your Freehand provider login.')
             return
         hooks.attach(agent, folder, cwd)
-        delivery = Delivery(agent)
+        delivery = Delivery(agent, lambda: context.report(home, cwd)['projectInstructions'])
         agent.steerable = True
         agent.observer = delivery.observe
         # Only this running agent sees the Orca instructions. Never overwrite Freehand prompt.md.
@@ -272,7 +293,14 @@ def hosted(home, req):
             'output_tokens',
             'cost_usd',
         )
-        emit('result', status=status, summary=summary, usage={k: agent.meta.get(k, 0) for k in counters})
+        returned = delivery.unused() if req.get('ticketProtocol') and not cancelled else []
+        emit(
+            'result',
+            status=status,
+            summary=summary,
+            usage={k: agent.meta.get(k, 0) for k in counters},
+            **({'unusedTickets': returned} if returned else {}),
+        )
 
 
 def main(home):

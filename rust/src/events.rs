@@ -1,0 +1,432 @@
+//! Translate events, never execute reported tools or expose raw tool output.
+use crate::{
+    emit,
+    journal::{Journal, now, usage},
+};
+use anyhow::{Context, Result, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde_json::{Value, json};
+use std::collections::VecDeque;
+use uuid::Uuid;
+
+const MAX_BYTES: usize = 16 * 1024 * 1024;
+fn images(v: &Value) -> Result<Vec<Value>> {
+    if v.is_null() {
+        return Ok(Vec::new());
+    }
+    let list = v
+        .as_array()
+        .filter(|l| l.len() <= 8)
+        .context("Expected up to 8 images")?;
+    let mut parts = Vec::new();
+    let mut total = 0;
+    for x in list {
+        let encoded = x["data"].as_str().context("Expected base64 image data")?;
+        ensure!(
+            x["type"] == "image" && encoded.len() <= MAX_BYTES * 4 / 3 + 4,
+            "Invalid image"
+        );
+        let b = STANDARD.decode(encoded).context("Malformed image")?;
+        total += b.len();
+        let ok = match x["mimeType"].as_str() {
+            Some("image/png") => {
+                b.starts_with(b"\x89PNG\r\n\x1a\n")
+                    && b[b.len().saturating_sub(16)..]
+                        .windows(4)
+                        .any(|w| w == b"IEND")
+            }
+            Some("image/jpeg") => b.starts_with(b"\xff\xd8\xff") && b.ends_with(b"\xff\xd9"),
+            Some("image/webp") => b.starts_with(b"RIFF") && b.get(8..12) == Some(b"WEBP"),
+            Some("image/gif") => {
+                (b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a")) && b.ends_with(b";")
+            }
+            _ => false,
+        };
+        ensure!(ok && total <= MAX_BYTES, "Invalid image format or size");
+        parts.push(json!({"type":"image","data":encoded,"mimeType":x["mimeType"]}));
+    }
+    Ok(parts)
+}
+
+pub struct Input {
+    pub text: String,
+    pub images: Vec<Value>,
+    pub steer: bool,
+    pub ticket: String,
+    pub inflight: bool,
+}
+impl Input {
+    pub fn parse(req: &Value, model: &Value) -> Result<Self> {
+        let text = match req.get("message") {
+            Some(t) => t.as_str().context("Expected a string")?,
+            None => "",
+        };
+        let images = images(&req["images"])?;
+        ensure!(
+            !text.trim().is_empty() || !images.is_empty(),
+            "Expected text or images"
+        );
+        ensure!(
+            images.is_empty()
+                || model["input"]
+                    .as_array()
+                    .is_some_and(|x| x.iter().any(|s| s == "image")),
+            "This model does not support images"
+        );
+        let steer = match req["type"].as_str() {
+            Some("steer") => true,
+            Some("follow_up") => false,
+            _ => match req.get("streamingBehavior") {
+                None => false,
+                Some(v) if v == "steer" => true,
+                Some(v) if v == "followUp" => false,
+                _ => anyhow::bail!("Expected steer or followUp"),
+            },
+        };
+        Ok(Self {
+            text: text.into(),
+            images,
+            steer,
+            ticket: Uuid::new_v4().simple().to_string(),
+            inflight: false,
+        })
+    }
+    pub fn command(&self, op: &str) -> Value {
+        json!({"op":op,"ticket":self.ticket,"text":self.text,"images":self.images})
+    }
+}
+
+struct Tool {
+    id: String,
+    name: String,
+    label: String,
+    start: i64,
+    assistant: Value,
+}
+#[derive(Default)]
+pub struct Turn {
+    messages: Vec<Value>,
+    reply: Option<Value>,
+    text: String,
+    tools: Vec<Tool>,
+    cost: Value,
+    seen: bool,
+    result: Option<Value>,
+    rollback: Option<Value>,
+}
+impl Turn {
+    pub fn ended(&self) -> bool {
+        self.result.is_some()
+    }
+    pub fn begin(log: &mut Journal, input: &Input) -> Result<Self> {
+        let mut turn = Self {
+            cost: usage(&Value::Null, &Value::Null),
+            ..Self::default()
+        };
+        emit(json!({"type":"agent_start"}))?;
+        emit(json!({"type":"turn_start"}))?;
+        turn.user(log, input)?;
+        Ok(turn)
+    }
+    fn message(&mut self, log: &mut Journal, msg: Value) -> Result<()> {
+        log.add(json!({"type":"message","message":msg}))?;
+        emit(json!({"type":"message_end","message":msg}))?;
+        self.messages.push(msg);
+        Ok(())
+    }
+    fn user(&mut self, log: &mut Journal, item: &Input) -> Result<()> {
+        let mut content = vec![];
+        if !item.text.is_empty() {
+            content.push(json!({"type":"text","text":item.text}));
+        }
+        content.extend(item.images.iter().cloned());
+        let m = json!({"role":"user","content":content,"timestamp":now()});
+        emit(json!({"type":"message_start","message":m}))?;
+        self.message(log, m)
+    }
+    fn start(&mut self, log: &Journal) -> Result<()> {
+        if self.reply.is_none() {
+            let m = json!({"role":"assistant","content":[],"timestamp":now(),"provider":"freehand","model":log.model,"api":"freehand-cli","thinkingLevel":log.level,"stopReason":"pending","usage":self.cost});
+            emit(json!({"type":"message_start","message":m}))?;
+            self.reply = Some(m);
+        }
+        Ok(())
+    }
+    fn update(&self, event: Value) -> Result<()> {
+        emit(json!({"type":"message_update","usage":self.cost,"assistantMessageEvent":event}))
+    }
+    fn delta(&mut self, log: &Journal, s: &str) -> Result<()> {
+        if s.is_empty() {
+            return Ok(());
+        }
+        self.start(log)?;
+        if self.text.is_empty() {
+            self.update(json!({"type":"text_start","contentIndex":0}))?;
+        }
+        self.text.push_str(s);
+        self.update(json!({"type":"text_delta","contentIndex":0,"delta":s}))
+    }
+    fn close(
+        &mut self,
+        log: &mut Journal,
+        reason: &str,
+        call: Option<Value>,
+        error: Option<String>,
+    ) -> Result<Value> {
+        self.start(log)?;
+        let mut m = self.reply.take().unwrap();
+        m["stopReason"] = json!(reason);
+        m["usage"] = self.cost.clone();
+        let mut parts = vec![];
+        if !self.text.is_empty() {
+            self.update(json!({"type":"text_end","contentIndex":0,"content":self.text}))?;
+            parts.push(json!({"type":"text","text":std::mem::take(&mut self.text)}));
+        }
+        if let Some(c) = call {
+            parts.push(c);
+        }
+        m["content"] = Value::Array(parts);
+        if let Some(s) = error {
+            m["errorMessage"] = Value::String(s);
+        }
+        self.message(log, m.clone())?;
+        Ok(m)
+    }
+    fn tool_start(&mut self, log: &mut Journal, name: &str, meta: &Value) -> Result<()> {
+        let id = format!("fh_{}", &Uuid::new_v4().simple().to_string()[..16]);
+        let label = format!(
+            "freehand_{}",
+            name.chars()
+                .take(80)
+                .map(|c| if c.is_ascii_alphanumeric() || c == '-' {
+                    c
+                } else {
+                    '_'
+                })
+                .collect::<String>()
+        );
+        let mut args = json!({});
+        if let Some(s) = meta["description"].as_str().filter(|x| !x.is_empty()) {
+            args["description"] = json!(s.chars().take(240).collect::<String>());
+        }
+        let assistant = self.close(
+            log,
+            "toolUse",
+            Some(json!({"type":"toolCall","id":id,"name":label,"arguments":args})),
+            None,
+        )?;
+        emit(json!({"type":"tool_execution_start","toolCallId":id,"toolName":label,"args":args}))?;
+        self.tools.push(Tool {
+            id,
+            name: name.into(),
+            label,
+            start: now(),
+            assistant,
+        });
+        Ok(())
+    }
+    fn tool_end(
+        &mut self,
+        log: &mut Journal,
+        name: &str,
+        raw: &str,
+        interrupted: bool,
+    ) -> Result<()> {
+        let Some(i) = self.tools.iter().position(|t| t.name == name) else {
+            return Ok(());
+        };
+        let t = self.tools.remove(i);
+        let rc = (name == "bash")
+            .then(|| {
+                raw.rsplit_once("[exit ")?
+                    .1
+                    .split([',', ']'])
+                    .next()?
+                    .parse::<i32>()
+                    .ok()
+            })
+            .flatten();
+        let bad = interrupted || rc.is_some_and(|x| x != 0);
+        let status = if interrupted {
+            "Interrupted".to_owned()
+        } else if let Some(x) = rc {
+            format!("Exit {x}")
+        } else {
+            "Finished".into()
+        };
+        let content = json!([{"type":"text","text":format!("Freehand · {status}")}]);
+        emit(
+            json!({"type":"tool_execution_end","toolCallId":t.id,"toolName":t.label,"durationMs":(now()-t.start).max(0),"result":{"content":content},"isError":bad}),
+        )?;
+        let m = json!({"role":"toolResult","toolCallId":t.id,"toolName":t.label,"content":content,"isError":bad,"timestamp":now()});
+        emit(json!({"type":"message_start","message":m}))?;
+        self.message(log, m.clone())?;
+        emit(json!({"type":"turn_end","message":t.assistant,"toolResults":[m]}))?;
+        emit(json!({"type":"turn_start"}))
+    }
+    pub fn event(
+        &mut self,
+        log: &mut Journal,
+        pending: &mut VecDeque<Input>,
+        e: Value,
+    ) -> Result<()> {
+        // Extensions can clear a status from session_shutdown after the result. UI frames
+        // are out-of-band, never completion, content, or permission to start a new turn.
+        if e["type"] == "plugin_ui" {
+            let mut data = e["data"].clone();
+            ensure!(
+                matches!(data["method"].as_str(), Some("notify" | "setStatus")),
+                "Invalid extension UI method"
+            );
+            data["type"] = json!("extension_ui_request");
+            return emit(data);
+        }
+        ensure!(self.result.is_none(), "Unexpected event after result");
+        let kind = e["type"].as_str().context("Invalid runtime event")?;
+        ensure!(
+            self.seen || kind == "session" || (kind == "result" && e["status"] == "error"),
+            "MISSING_HEADER"
+        );
+        match kind {
+            "session" => {
+                ensure!(
+                    e["schema"].as_u64() == Some(1),
+                    "UNSUPPORTED_SCHEMA: not replaying this task"
+                );
+                ensure!(
+                    !self.seen && e["resumed"].as_bool() == Some(log.sid.is_some()),
+                    "Invalid session handshake"
+                );
+                let sid = e["id"].as_str().context("Missing Freehand session ID")?;
+                if let Some(old) = &log.sid {
+                    ensure!(old == sid, "Runtime changed session ID");
+                } else {
+                    log.bind(sid, json!({}))?;
+                }
+                self.seen = true;
+            }
+            "text" => self.delta(log, e["delta"].as_str().context("Missing text delta")?)?,
+            "tool_start" => self.tool_start(
+                log,
+                e["name"].as_str().context("Missing tool name")?,
+                &e["args"],
+            )?,
+            "tool_end" => self.tool_end(
+                log,
+                e["name"].as_str().context("Missing tool name")?,
+                e["result"].as_str().unwrap_or_default(),
+                false,
+            )?,
+            "delivered" => {
+                let i = pending
+                    .iter()
+                    .position(|p| p.inflight && e["ticket"] == p.ticket)
+                    .context("Unexpected delivery ticket")?;
+                self.user(log, &pending.remove(i).unwrap())?;
+            }
+            "rollback" => {
+                let report = json!({"restored":e["restored"],"conflicts":e["conflicts"]});
+                log.add(
+                    json!({"type":"custom","customType":"freehand.orca.v1.rollback","data":report}),
+                )?;
+                self.rollback = Some(report);
+            }
+            "result" => {
+                ensure!(
+                    e["status"].is_string() && (e["summary"].is_null() || e["summary"].is_string()),
+                    "Invalid result"
+                );
+                if self.seen && !e["usage"].is_null() {
+                    let counters = &e["usage"];
+                    ensure!(
+                        counters
+                            .as_object()
+                            .is_some_and(|m| m.values().all(|v| v.is_number() || v.is_null())),
+                        "Invalid usage"
+                    );
+                    self.cost = usage(counters, &log.counters);
+                    let id = log.sid.clone().context("Missing active session")?;
+                    log.bind(&id, counters.clone())?;
+                }
+                if let Some(ids) = e["unusedTickets"].as_array() {
+                    for ticket in ids {
+                        let p = pending
+                            .iter_mut()
+                            .find(|p| p.inflight && ticket == &p.ticket)
+                            .context("Bad unused ticket")?;
+                        p.inflight = false;
+                        p.steer = false;
+                    }
+                }
+                self.result = Some(e);
+            }
+            _ => {} // No internal reasoning, provider retries or raw commands on Pi stdout.
+        }
+        Ok(())
+    }
+    pub fn finish(
+        mut self,
+        log: &mut Journal,
+        cancelled: bool,
+        problem: Option<String>,
+    ) -> Result<&'static str> {
+        while let Some(t) = self.tools.first() {
+            self.tool_end(log, &t.name.clone(), "", true)?;
+        }
+        let result = self.result.take().unwrap_or_default();
+        let summary = result["summary"].as_str().unwrap_or("");
+        let (reason, error) = if cancelled || result["status"] == "interrupted" {
+            let detail = match &self.rollback {
+                None => "No rollback confirmation. Inspect the working directory.".into(),
+                Some(r) => format!(
+                    "Restored: {}. Conflicts kept: {}. Untracked writes are preserved.",
+                    r["restored"], r["conflicts"]
+                ),
+            };
+            let s = format!("Freehand stopped. {detail}");
+            self.delta(log, &format!("\n{s}"))?;
+            ("aborted", Some(s))
+        } else if problem.is_some()
+            || !self.seen
+            || !matches!(result["status"].as_str(), Some("done" | "replied"))
+        {
+            let msg = problem.unwrap_or_else(|| {
+                if summary.is_empty() {
+                    "Incomplete Freehand response".into()
+                } else {
+                    summary.chars().take(700).collect()
+                }
+            });
+            ("error", Some(msg))
+        } else {
+            if !summary.is_empty() && !self.text.trim_end().ends_with(summary.trim_end()) {
+                if let Some(tail) = summary.strip_prefix(&self.text) {
+                    self.delta(log, tail)?;
+                } else {
+                    self.delta(log, &format!("\n\n{summary}"))?;
+                }
+            }
+            ("stop", None)
+        };
+        let m = self.close(log, reason, None, error)?;
+        emit(json!({"type":"turn_end","message":m,"toolResults":[]}))?;
+        emit(json!({"type":"agent_end","messages":self.messages,"willRetry":false}))?;
+        Ok(reason)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn strict_images() {
+        assert!(
+            images(&json!([{"type":"image","mimeType":"image/jpeg","data":"R0lGODlhOw=="}]))
+                .is_err()
+        );
+        assert!(
+            images(&json!([{"type":"image","mimeType":"image/gif","data":"R0lGODlhOw=="}])).is_ok()
+        );
+        assert!(images(&json!(vec![0; 9])).is_err());
+    }
+}

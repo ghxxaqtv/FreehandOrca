@@ -18,7 +18,7 @@ import uuid
 # -I omits the script directory. Never search the user's workspace for bridge modules.
 if not getattr(sys, 'frozen', False):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fhbridge import VERSION, compat, diagnostics, releases, context, native, integrations
+from fhbridge import VERSION, compat, diagnostics, releases, context, native, integrations, plan
 from fhbridge.compat import SID, read_json
 
 HOME = Path(os.environ.get('FREEHAND_HOME') or Path.home() / '.freehand').resolve()
@@ -619,29 +619,8 @@ class Bridge:
                 self.worker.start()
 
     def prepare(self):
-        cfg = read_json(HOME / 'config.json')
-        trusted = not self.options.no_context_files and context.trust(self.log.cwd, cfg.get('projects', {}))
-        if self.log.sid and not trusted:
-            prior = read_json(HOME / 'sessions' / self.log.sid / 'config.json')
-            if context.had_project_context(HOME / 'sessions' / self.log.sid, prior):
-                raise compat.Incompatible(
-                    'TRUST_REVOKED',
-                    'Project is no longer trusted. Start a new chat without its prior instructions.',
-                )
-        if self.log.fork and not trusted:
-            raise compat.Incompatible(
-                'TRUST_REVOKED', 'The target must still be trusted to import fork history.'
-            )
-        return dict(
-            instructions=context.supplements(self.options, self.log.cwd, trusted),
-            trusted=trusted,
-            noContext=self.options.no_context_files,
-            noSkills=self.options.no_skills,
-            bridgeId=self.log.id,
-            bridgeFile=str(self.log.path),
-            background=os.environ.get('ORCA_PI_BACKGROUND_WORK_DIR'),
-            **integrations.options(self.options, HOME, self.log.cwd, trusted),
-        )
+        log = self.log
+        return plan.prepare(HOME, self.options, log.cwd, log.sid, log.fork, log.id, log.path)
 
     def control(self, data):
         if self.child and self.ready:

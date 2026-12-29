@@ -28,6 +28,9 @@ def main(exe):
     for p in ('work', 'home', 'app', 'local', 'fh', 'bin', 'profile'):
         (root / p).mkdir()
     shutil.copy2(exe, root / 'bin/pi.exe')
+    runtime = exe.parent / 'FreehandRuntime'
+    if runtime.is_dir():
+        shutil.copytree(runtime, root / 'bin/FreehandRuntime')
     env = {
         k: v
         for k, v in os.environ.items()
@@ -115,9 +118,14 @@ def main(exe):
         else:
             raise RuntimeError('Host startup timed out')
         call('repo', 'add', '--kind', 'folder', '--path', str(root / 'work'))
-        trust = json.loads(
-            subprocess.check_output([exe, '--orca-trust', '--json'], env=env, cwd=root, timeout=15)
-        )
+        # The CLI acknowledges repo creation before the profile-state writer flushes to disk.
+        for _ in range(20):
+            trust = json.loads(
+                subprocess.check_output([exe, '--orca-trust', '--json'], env=env, cwd=root, timeout=15)
+            )
+            if trust['automatic'] == 1:
+                break
+            time.sleep(0.25)
         print('Live catalog:', trust['state'], trust['automatic'], flush=True)
         assert trust['automatic'] == 1
         models = call('agent', 'models', '--agent', 'pi')['models']
@@ -151,6 +159,13 @@ def main(exe):
         time.sleep(2)
         view = call('agent', 'read', agent)
         print('Receipt:', status.get('status'), status.get('outcome'), 'State:', view.get('state'), flush=True)
+        print(
+            'Model turns:',
+            len(requests),
+            'steer observed:',
+            len(requests) > 1 and 'STEER_SENTINEL' in str(requests[1]),
+            flush=True,
+        )
         print('Entries:', [(x['kind'], str(x.get('text', ''))[:80]) for x in view['entries']], flush=True)
         assert status.get('outcome') == 'success' and 'ORCA_LOCAL_SUCCESS' in str(view['entries'])
         assert (

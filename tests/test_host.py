@@ -160,6 +160,7 @@ class HostedTest(unittest.TestCase):
         plugin.write_text(
             """export default function (pi: any) {
           pi.on('before_agent_start',async(event:any)=>({systemPrompt:event.systemPrompt+'\\nPLUGIN_ACTIVE'}));
+          pi.on('session_shutdown',(_event:any,ctx:any)=>ctx.ui.notify('EXTENSION_END'));
           pi.registerTool({name:'probe_tool',label:'Probe',description:'Local test',
             parameters:{type:'object',properties:{},additionalProperties:false},
             async execute(){return {content:[{type:'text',text:'EXTENSION_CALLED'}]}}});
@@ -174,6 +175,8 @@ class HostedTest(unittest.TestCase):
         with self.start('--extension', str(plugin)) as c:
             msg = c.prompt('invoke')
             self.assertIn('DONE', str(msg[-2]))
+            self.assertEqual(msg[-2]['messages'][-1]['stopReason'], 'stop')
+            self.assertIn('EXTENSION_END', str(msg))
         self.assertIn('PLUGIN_ACTIVE', self.requests[0]['messages'][0]['content'])
         self.assertIn('EXTENSION_CALLED', str(self.requests[1]['messages']))
         plugin.write_text('throw Error("must not run")')

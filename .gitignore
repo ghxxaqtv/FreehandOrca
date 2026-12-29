@@ -17,3 +17,6 @@ auth.json
 *.jsonl
 
 .ruff_cache/
+
+# Cargo artifacts on rust-rewrite
+/rust/target/

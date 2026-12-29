@@ -13,11 +13,24 @@ def option(name):
     return sys.argv[sys.argv.index(name) + 1]
 
 
+ipc = sys.argv[1:] == ['--ipc']
+if ipc:
+    # Only the disposable fixture in rust_offline.py speaks both the old CLI and the new IPC.
+    header = json.loads(sys.stdin.buffer.readline())
+    assert header['op'] == 'prepare' and header['protocol'] == 1
+    emit(type='accepted', protocol=1, trusted=False, skipped=[])
+    frame = json.loads(sys.stdin.buffer.readline())
+    assert frame['op'] == 'start'
+    emit(type='worker_ready')
+    sys.argv = [sys.argv[0], '-p', '-', '--json', '--model', header['model'], '--effort', header['level']]
+    if header['sid']:
+        sys.argv += ['--resume', header['sid']]
+
 assert option('-p') == '-' and '--json' in sys.argv
 assert not any(k.startswith(('PI_', 'ORCA_PI_', 'FREEHAND_SESSION')) for k in os.environ)
 assert not any(s in sys.argv for s in ['--extension', '--append-system-prompt', '--skill'])
 home = Path(os.environ['FREEHAND_HOME'])
-text = sys.stdin.buffer.read().decode('utf-8')
+text = frame['text'] if ipc else sys.stdin.buffer.read().decode('utf-8')
 resume = '--resume' in sys.argv
 sid = option('--resume') if resume else '20261229-000000-' + uuid.uuid4().hex[:6]
 root = home / 'sessions' / sid
@@ -38,6 +51,10 @@ emit(
 )
 emit(type='model_call', turn=turn)
 if text == 'pause':
+    if ipc:
+        assert json.loads(sys.stdin.buffer.readline())['op'] == 'abort'
+        emit(type='result', status='interrupted', summary='Stopped')
+        sys.exit(0)
     time.sleep(80)
 if text == 'broken':
     sys.exit(0)

@@ -1,5 +1,7 @@
 # FreehandOrca
 
+> **`rust-rewrite` 试验分支**：请先看 [Rust 2.0.0-alpha.1 试用、构建与测试](docs/rust-preview.md)。试验版是 Rust 主程序 + 同级 `FreehandRuntime` 子目录。以下 v1 的单文件安装指令不适用于试验版。
+
 用 Orca 的 **Pi → 聊天（Chat）** 入口运行本机 Freehand。默认模型取自 Freehand 配置，不启动 Pi 的模型循环或 Pi 的系统提示生成器。Orca 的 Agent 名称仍是 Pi。
 
 **已验证组合**：Windows 11 x64、Orca 1.4.324、Freehand 0.2.1、Pi 1.10.0 / Node 24。v1.4.0 使用已安装的 Freehand Python 运行时加载原生图片、工具调用、插话和项目上下文。不会修改或打包 Freehand 的源文件。只有加载获准的 Pi 扩展时才需要 Node 和 Pi 扩展加载器。不是安装到 Linux/远程主机即可使用的构建。

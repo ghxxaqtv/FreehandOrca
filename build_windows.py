@@ -41,6 +41,64 @@ def smoke(exe: Path, version: str) -> None:
             raise RuntimeError('Unexpected RPC response')
 
 
+def freeze(tmp: Path, release: Path, name: str, entry: Path, *, single: bool) -> None:
+    subprocess.run(
+        [
+            sys.executable,
+            '-I',
+            '-m',
+            'PyInstaller',
+            '--onefile' if single else '--onedir',
+            '--console',
+            '--noupx',
+            '--clean',
+            '--paths',
+            str(BASE),
+            '--add-data',
+            str(BASE / 'fhbridge/extensions.mjs') + ':fhbridge',
+            *[
+                f'--hidden-import={m}'
+                for m in [
+                    'http.server',
+                    'http.client',
+                    'urllib.request',
+                    'ssl',
+                    'webbrowser',
+                    'getpass',
+                    'shlex',
+                    'email.utils',
+                    'secrets',
+                    'platform',
+                    'ctypes',
+                    'ctypes.wintypes',
+                    'uuid',
+                    'urllib.robotparser',
+                    'asyncio',
+                    'http.cookies',
+                    'importlib.util',
+                    'concurrent.futures',
+                    'queue',
+                    'signal',
+                ]
+            ],
+            '--log-level',
+            'WARN',
+            '--name',
+            name,
+            '--distpath',
+            release,
+            '--workpath',
+            tmp / 'build',
+            '--specpath',
+            tmp,
+            entry,
+        ],
+        check=True,
+        cwd=BASE,
+        env=dict(os.environ, PYINSTALLER_CONFIG_DIR=str(tmp / 'cache')),
+    )
+
+
 def build(out: Path) -> None:
     if os.name != 'nt' or platform.machine().lower() not in ('amd64', 'x86_64') or sys.maxsize <= 2**32:
         sys.exit('Build on 64-bit Windows with 64-bit Python.')
@@ -53,59 +111,7 @@ def build(out: Path) -> None:
     with tempfile.TemporaryDirectory(prefix='fh-build-', dir=out.parent) as tmp:
         tmp = Path(tmp)
         release = tmp / 'release'
-        subprocess.run(
-            [
-                sys.executable,
-                '-I',
-                '-m',
-                'PyInstaller',
-                '--onefile',
-                '--console',
-                '--noupx',
-                '--clean',
-                '--add-data',
-                str(BASE / 'fhbridge/extensions.mjs') + ':fhbridge',
-                *[
-                    f'--hidden-import={m}'
-                    for m in [
-                        'http.server',
-                        'http.client',
-                        'urllib.request',
-                        'ssl',
-                        'webbrowser',
-                        'getpass',
-                        'shlex',
-                        'email.utils',
-                        'secrets',
-                        'platform',
-                        'ctypes',
-                        'ctypes.wintypes',
-                        'uuid',
-                        'urllib.robotparser',
-                        'asyncio',
-                        'http.cookies',
-                        'importlib.util',
-                        'concurrent.futures',
-                        'queue',
-                        'signal',
-                    ]
-                ],
-                '--log-level',
-                'WARN',
-                '--name',
-                NAME,
-                '--distpath',
-                release,
-                '--workpath',
-                tmp / 'build',
-                '--specpath',
-                tmp,
-                BASE / 'freehand_pi.py',
-            ],
-            check=True,
-            cwd=BASE,
-            env=dict(os.environ, PYINSTALLER_CONFIG_DIR=str(tmp / 'cache')),
-        )
+        freeze(tmp, release, NAME, BASE / 'freehand_pi.py', single=True)
         exe = release / (NAME + '.exe')
         smoke(exe, version)
         manifest = {
