@@ -1,0 +1,173 @@
+"""End-to-end with Orca on Windows. Temporary local host; no login, remote models or real profile writes."""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import uuid
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from fhbridge.integrations import BUILTIN
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_host import completion, tool
+
+
+def main(exe):
+    shell = Path(os.environ['LOCALAPPDATA']) / 'Programs/orca/resources/bin/orca.exe'
+    root = Path(tempfile.mkdtemp(prefix='fh-orca-')).resolve()
+    print('Temporary host', root, flush=True)
+    for p in ('work', 'home', 'app', 'local', 'fh', 'bin', 'profile'):
+        (root / p).mkdir()
+    shutil.copy2(exe, root / 'bin/pi.exe')
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.upper().startswith(('ORCA_', 'PI_', 'FREEHAND', 'ANTHROPIC', 'OPENAI', 'GIT_'))
+    }
+    env.update(
+        ORCA_USER_DATA_PATH=str(root / 'profile'),
+        ORCA_INSTANCE_ID='fh-lab-' + uuid.uuid4().hex,
+        HOME=str(root / 'home'),
+        USERPROFILE=str(root / 'home'),
+        APPDATA=str(root / 'app'),
+        LOCALAPPDATA=str(root / 'local'),
+        PI_CODING_AGENT_DIR=str(root / 'home/.pi/agent'),
+        FREEHAND_HOME=str(root / 'fh'),
+        PATH=str(root / 'bin') + os.pathsep + os.environ['PATH'],
+        NO_PROXY='localhost,127.0.0.1',
+    )
+
+    def call(*args, check=True):
+        cmd = [str(shell), *args, '--json']
+        proc = subprocess.run(cmd, env=env, cwd=root, timeout=32, capture_output=True)
+        data = json.loads(proc.stdout or proc.stderr)
+        if check and not data.get('ok'):
+            raise ValueError(data.get('error'))
+        return data.get('result', {})
+
+    requests = []
+    arrived = threading.Event()
+    resume = threading.Event()
+
+    class Provider(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            requests.append(json.loads(self.rfile.read(int(self.headers['Content-Length']))))
+            if len(requests) == 1:
+                arrived.set()
+                resume.wait(14)
+                reply = tool('orca_write_file', path='bridge-fixture.txt', content='test')
+            else:
+                reply = completion('ORCA_LOCAL_SUCCESS')
+            raw = json.dumps(reply).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Provider)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    (root / 'fh/config.json').write_text(
+        json.dumps(
+            dict(
+                model='test-local',
+                provider='openai-chat',
+                auth='none',
+                reasoning_effort='low',
+                api_base=f'http://127.0.0.1:{server.server_port}/v1',
+                stream=False,
+            )
+        ),
+        encoding='utf8',
+    )
+    initial = call('status')['app']
+    if initial.get('running') is not False:
+        raise RuntimeError('Not an isolated instance')
+    output = (root / 'host.log').open('wb')
+    host = subprocess.Popen(
+        [shell, 'serve', '--bind', '127.0.0.1', '--refuse-public', '--no-pairing', '--json'],
+        stdout=output,
+        stderr=output,
+        stdin=subprocess.DEVNULL,
+        cwd=root,
+        env=env,
+    )
+    try:
+        for _ in range(45):
+            time.sleep(1)
+            if host.poll() is not None:
+                raise RuntimeError('Host stopped')
+            if call('status')['runtime']['state'] == 'ready':
+                break
+        else:
+            raise RuntimeError('Host startup timed out')
+        call('repo', 'add', '--kind', 'folder', '--path', str(root / 'work'))
+        models = call('agent', 'models', '--agent', 'pi')['models']
+        assert [m['id'] for m in models] == ['freehand/test-local'], models
+        print('Model discovery OK', flush=True)
+        # Orca may create scripts only during chat startup. Pre-approve exact bundled hashes in this throw-away profile.
+        grants = {str(root / 'profile/pi-native-chat' / name): digest for name, digest in BUILTIN.items()}
+        (root / 'fh/orca-bridge').mkdir(exist_ok=True)
+        (root / 'fh/orca-bridge/approvals.json').write_text(json.dumps({'extensions': grants, 'mcp': {}}))
+        launch = call(
+            'agent',
+            'launch',
+            '--worktree',
+            'path:' + str(root / 'work'),
+            '--agent',
+            'pi',
+            '--model',
+            'freehand/test-local',
+            '--surface',
+            'chat',
+            '--prompt',
+            'FIRST_SENTINEL',
+        )
+        assert launch['outcome']['kind'] == 'structured'
+        agent = 'orca_session_id:' + launch['outcome']['sessionId']
+        if not arrived.wait(10):
+            raise ValueError(str(call('agent', 'read', agent))[:1600])
+        sent = call('agent', 'send', agent, 'STEER_SENTINEL', '--now')
+        resume.set()
+        status = call('agent', 'wait', sent['receipt']['requestId'], '--timeout', '22')
+        time.sleep(2)
+        view = call('agent', 'read', agent)
+        print('Receipt:', status.get('status'), status.get('outcome'), 'State:', view.get('state'), flush=True)
+        print('Entries:', [(x['kind'], str(x.get('text', ''))[:80]) for x in view['entries']], flush=True)
+        assert status.get('outcome') == 'success' and 'ORCA_LOCAL_SUCCESS' in str(view['entries'])
+        assert (
+            len(requests) == 2 and 'STEER_SENTINEL' in str(requests[1]) and 'FIRST_SENTINEL' in str(requests[0])
+        )
+        assert (root / 'work/bridge-fixture.txt').read_text() == 'test'
+        print('Real Orca + native Freehand + local model: OK', flush=True)
+    finally:
+        resume.set()
+        server.shutdown()
+        server.server_close()
+        if host.poll() is None:
+            subprocess.run(['taskkill.exe', '/PID', str(host.pid), '/T', '/F'], capture_output=True, timeout=10)
+            host.wait(timeout=10)
+        output.close()
+        for file in (root / 'profile/pi-native-chat').glob('*.ts'):
+            print('Bundled script', file.name, hashlib.sha256(file.read_bytes()).hexdigest(), flush=True)
+        if not os.environ.get('FH_KEEP_TEST_PROFILE'):
+            time.sleep(0.6)
+            shutil.rmtree(root)
+
+
+if __name__ == '__main__':
+    args = argparse.ArgumentParser(description=__doc__)
+    args.add_argument('exe', type=Path)
+    main(args.parse_args().exe.resolve())

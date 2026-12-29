@@ -1,4 +1,5 @@
 """Build a self-contained Windows x64 binary with the pinned build environment."""
+
 from __future__ import annotations
 
 import argparse
@@ -19,14 +20,22 @@ def smoke(exe: Path, version: str) -> None:
     # Simulate the end user's machine: no Python on PATH, no model, no existing sessions.
     with tempfile.TemporaryDirectory(prefix='fh-构建 ') as tmp:
         system = os.environ['SystemRoot']
-        env = dict(os.environ, PATH=os.pathsep.join([system, str(Path(system) / 'System32')]),
-                   FREEHAND_HOME=tmp, PYTHONHOME='missing', PYTHONPATH='missing')
+        env = dict(
+            os.environ,
+            PATH=os.pathsep.join([system, str(Path(system) / 'System32')]),
+            FREEHAND_HOME=tmp,
+            PYTHONHOME='missing',
+            PYTHONPATH='missing',
+        )
         (Path(tmp) / 'config.json').write_text('{"model":"fixture"}', encoding='utf-8')
         opts = dict(cwd=tmp, capture_output=True, env=env, timeout=30, check=True)
         if subprocess.run([exe, '--version'], **opts).stdout.strip().decode() != version:
             raise RuntimeError('Launcher version mismatch')
-        probe = subprocess.run([exe, '--mode', 'rpc', '--no-session', '--no-tools', '--no-mcp'],
-                               input=b'{"id":"probe","type":"get_available_models"}\n', **opts)
+        probe = subprocess.run(
+            [exe, '--mode', 'rpc', '--no-session', '--no-tools', '--no-mcp'],
+            input=b'{"id":"probe","type":"get_available_models"}\n',
+            **opts,
+        )
         model = json.loads(probe.stdout)['data']['models'][0]
         if (model['provider'], model['id']) != ('freehand', 'fixture') or (Path(tmp) / 'sessions').exists():
             raise RuntimeError('Unexpected RPC response')
@@ -37,22 +46,76 @@ def build(out: Path) -> None:
         sys.exit('Build on 64-bit Windows with 64-bit Python.')
     if out.exists():
         sys.exit(f'Refusing to overwrite {out}. Choose a fresh release directory.')
-    version = subprocess.check_output([sys.executable, '-I', '-B', BASE / 'freehand_pi.py', '--version'],
-                                      text=True).strip()
+    version = subprocess.check_output(
+        [sys.executable, '-I', '-B', BASE / 'freehand_pi.py', '--version'], text=True
+    ).strip()
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='fh-build-', dir=out.parent) as tmp:
         tmp = Path(tmp)
         release = tmp / 'release'
-        subprocess.run([sys.executable, '-I', '-m', 'PyInstaller', '--onefile', '--console',
-                        '--noupx', '--clean', '--log-level', 'WARN', '--name', NAME,
-                        '--distpath', release, '--workpath', tmp / 'build', '--specpath', tmp,
-                        BASE / 'freehand_pi.py'], check=True, cwd=BASE,
-                       env=dict(os.environ, PYINSTALLER_CONFIG_DIR=str(tmp / 'cache')))
+        subprocess.run(
+            [
+                sys.executable,
+                '-I',
+                '-m',
+                'PyInstaller',
+                '--onefile',
+                '--console',
+                '--noupx',
+                '--clean',
+                '--add-data',
+                str(BASE / 'fhbridge/extensions.mjs') + ':fhbridge',
+                *[
+                    f'--hidden-import={m}'
+                    for m in [
+                        'http.server',
+                        'http.client',
+                        'urllib.request',
+                        'ssl',
+                        'webbrowser',
+                        'getpass',
+                        'shlex',
+                        'email.utils',
+                        'secrets',
+                        'platform',
+                        'ctypes',
+                        'ctypes.wintypes',
+                        'uuid',
+                        'urllib.robotparser',
+                        'asyncio',
+                        'http.cookies',
+                        'importlib.util',
+                        'concurrent.futures',
+                        'queue',
+                        'signal',
+                    ]
+                ],
+                '--log-level',
+                'WARN',
+                '--name',
+                NAME,
+                '--distpath',
+                release,
+                '--workpath',
+                tmp / 'build',
+                '--specpath',
+                tmp,
+                BASE / 'freehand_pi.py',
+            ],
+            check=True,
+            cwd=BASE,
+            env=dict(os.environ, PYINSTALLER_CONFIG_DIR=str(tmp / 'cache')),
+        )
         exe = release / (NAME + '.exe')
         smoke(exe, version)
-        manifest = {'name': NAME, 'version': version, 'platform': 'win-x64', 'file': exe.name,
-                    'sha256': hashlib.sha256(exe.read_bytes()).hexdigest()}
-        (release / 'release.json').write_text(json.dumps(manifest, indent=2)+'\n', encoding='utf-8')
+        manifest = {
+            'name': NAME,
+            'version': version,
+            'platform': 'win-x64',
+            'file': exe.name,
+            'sha256': hashlib.sha256(exe.read_bytes()).hexdigest(),
+        }
+        (release / 'release.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
         release.rename(out)
     print(f'{out / exe.name} ({version}): version and offline RPC smoke tests passed')
 

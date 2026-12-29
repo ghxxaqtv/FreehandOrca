@@ -1,0 +1,24 @@
+# 扩展、MCP 与数据边界
+
+## 入口授权
+
+以下命令针对选定的 `$env:FREEHAND_HOME`，未设时为 `$HOME\.freehand`。以实际路径和名字替换示例。**授权就是允许本机代码执行**，仅审查后使用。桥接层不为扩展或 MCP 提供额外沙箱，子进程使用当前 Windows 用户权限。
+
+```powershell
+$exe = (Resolve-Path .\dist\v1.4.0\FreehandOrca.exe).Path
+& $exe --approvals --json
+& $exe --approve-extension 'D:\trusted\my-extension.ts' --json
+& $exe --approve-mcp "$HOME\.pi\agent\mcp.json" --server docs --json
+& $exe --revoke 'D:\trusted\my-extension.ts' --json
+& $exe --revoke "$HOME\.pi\agent\mcp.json" --server docs --json
+```
+
+- 授权没被写入项目。`orca-bridge/approvals.json` 只含路径、条目名和摘要，不复制 MCP 密钥。扩展绑定到规范路径及入口文件内容；MCP 绑定到配置文件路径、服务名和配置内容。入口文件或配置改变需要重新授权。执行插件可能动态导入其他模块；未固定其所有依赖或远端内容。不要把授权当作依赖审计或代码签名。
+- 已核验内置项是 Orca 1.4.324 默认配置目录的 `orca-background-compaction.ts`、`orca-background-work.ts`。在自定义配置目录或脚本升级后需要核验或显式授权。`--no-extensions` 不加载扩展。没有自动扫入 Pi 第三方包、密钥库或 Pi Harness。
+- 使用 Pi 1.10.0 安装的扩展加载器和 Node.js。支持 `session_start`、`before_agent_start` 追加提示、`agent_start/end`、`tool_call`、`tool_result`、`session_shutdown`、工具注册和基本通知/状态。宿主每轮独立，Freehand 管理会话和压缩。不是完整 Pi SDK；不接管 Pi provider、TUI、所有 UI 交互、自动后台压缩、Pi 斜杠命令或跨轮 JS 内存。未实现 API 报错时不得假定扩展已生效。
+- Pi MCP 配置使用 `mcpServers`。支持绝对可执行文件路径的 stdio 和 Freehand MCP 客户端支持的 URL 传输，`--no-mcp` 禁用。跳过隐藏项，不支持 Pi 专属 OAuth、工具搜索器和部分扩展专用配置。工具名映射为 `mcp__服务名__工具名`；过长或冲突将报错。原生 Freehand 的工具配置不由这份 Pi 授权表管理。
+- Orca 正文、系统约束、技能、工具定义和相应结果会交给所选模型。获准的扩展也能看到当前输入和工具参数。Freehand 会话位于 `sessions/<id>`，Orca 展示记录另存于 `orca-bridge/sessions`；删除其中一份不是全量删除。`--diagnostics` 不等于会话记录，仅读取有限的诊断码。
+
+## v1.4.0 应用方式
+
+主进程提供 Pi JSONL RPC。每轮子进程从已选 Freehand 安装的 `_internal` 加载官方 `session`、`hooks`、`runtime.agent` 等模块。只在子进程内追加明确传入的约束与工具，不修改 Freehand 安装包。通过原生 `submit` 注入 `input_image`、`queue_message` 交付插话。工具适配器在模型返回调用后按内存句柄分派，额外工具不把参数拼入 shell，Pi 不执行第二轮模型调用。遇到不支持的 Freehand 版本，命令行仅能处理基本文本；请先自检，不要假定高级能力继续可用。

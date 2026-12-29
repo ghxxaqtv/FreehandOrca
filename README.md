@@ -1,46 +1,62 @@
-# Freehand 直连 Orca 的 Pi Chat
+# FreehandOrca
 
-本机验证环境：Windows 11、Orca 1.4.324、Freehand 0.2.1、Python 3.12。**只借用 Pi 的 JSONL RPC 协议，不运行 Pi 本体。**
+用 Orca 的 **Pi → 聊天（Chat）** 入口运行本机 Freehand。默认模型取自 Freehand 配置，不启动 Pi 的模型循环或 Pi 的系统提示生成器。Orca 的 Agent 名称仍是 Pi。
 
-## 构建单文件版本（v1.1.0 起）
+**已验证组合**：Windows 11 x64、Orca 1.4.324、Freehand 0.2.1、Pi 1.10.0 / Node 24。v1.4.0 使用已安装的 Freehand Python 运行时加载原生图片、工具调用、插话和项目上下文。不会修改或打包 Freehand 的源文件。只有加载获准的 Pi 扩展时才需要 Node 和 Pi 扩展加载器。不是安装到 Linux/远程主机即可使用的构建。
 
-开发机要求 Windows x64 和 Python 3.12；发行版无需安装 Python、Pi SDK 或 .NET 编译器。请在仓库目录用 PowerShell 运行：
+## 入口与发布
+
+源码仓库 `.` 和安装目录分离。`dist\v1.4.0` 是本机编译产物，Git 只保存源码。Git 提交、切换分支或重新构建不会改变 Orca 正在使用的版本。
+
+```powershell
+cd .\FreehandOrca
+$exe = (Resolve-Path .\dist\v1.4.0\FreehandOrca.exe).Path
+$dest = "$env:LOCALAPPDATA\Programs\FreehandOrca"
+& $exe --doctor --check-orca --json
+& $exe --status-at $dest --json
+& $exe --check-project '.' --json
+```
+
+`transport: native-freehand` 表示版本和本地运行时布局可识别。`orcaModelDiscovery` 仅检查**已配置的桌面入口**；它不是候选版本的完整验收。`limited-cli` 不能传图或主动插话，当需求依赖高级能力时会拒绝发送，不会静默忽略系统约束。已验证 Freehand 0.2.1 的内部接口并非公共稳定 API，升级前请跑集成测试。
+
+```powershell
+# 以下会修改安装目录；确认候选可信、关闭使用该入口的旧聊天后再执行。
+& $exe --deploy-to $dest --json
+& "$dest\FreehandOrca.exe" --version
+# 如需回退，从仓库的发行目录运行，不要运行安装目录里的自身：
+& $exe --rollback-at $dest --json
+```
+
+Orca 设置 → 智能体 → 已安装 → Pi → 命令：`%LOCALAPPDATA%\Programs\FreehandOrca\FreehandOrca.exe`。新开 Pi Chat 即可，别用 Pi 的 CLI 视图。若要改回原 Pi，清空命令后按 Tab 保存。**恢复原 Pi** 与**回退到旧版桥接**是两个不同的操作。不要交叉导入两者的历史。
+
+## 给 Orca 派单者
+
+- `--spec` 仍是任务正文。`--append-system-prompt` 加入 Freehand 的系统层，接受文本或 UTF-8 文件；`--skill` 支持单个 Markdown、技能目录或含子技能的目录。不将 Pi 整套提示词或历史拼进每一轮。关键验收标准宜直接写入任务正文，受限、缺失或超出预算的显式上下文会报错。
+- 用 `--check-project <真实工作树路径> --json` 检查 `projectInstructions` 和 `decision`。新子树要与**来源已在 Freehand 中信任**的检出目录共享实际 Git 仓库，且双方都登记在 `git worktree list`，才继承对本地 `AGENTS.md` 和技能的读取权限。已明确拒绝的目标绝不继承。若没有受信任来源，请自行在 Freehand 核实并信任来源，再新建聊天。不会写全局信任设置或自动放行项目里的可执行扩展。`--no-context-files` 禁止项目继承。信任不等于沙箱。
+- `prompt.images`：PNG / JPEG / WebP / GIF，每条最多 8 张、解码后合计 16 MiB；最终还受提供方、模型和 Orca 限制。支持图片单发。图片数据会保存在本地会话中。
+- 运行中用 `orca agent send <会话> '补充要求' --now --json` 发插话，对应 Pi `steer`。Freehand 能在流中接收时立即交付，否则在下一安全边界处理；尚未交付的消息转到下轮。`--after` / `follow_up` 等待当前轮完成。队列上限 16 条；取消清空等待项；错误不自动重试。并非每个模型都能在生成中的同一 token 处打断。
+- `--fork <桥接会话 JSONL 绝对路径>` 创建独立会话，不是把 `--session` 指向别的目录。可在同目录或受信任的同仓登记工作树之间分叉；只复制已完成的用户/助手文字和新的工作目录上下文，不复制图片、工具输出、设置、旧系统指令或凭证。原对话正文若含敏感信息仍随文字带入。超大历史拒绝而不截断。分叉后父子各自续聊。
+- 取消时，`orca_write_file` 写入的 UTF-8 普通文本（单文件 ≤ 4 MiB）在身份和内容未变化时恢复本轮之前的字节，新增文件有条件删除。后改、替换、链接、冲突文件保留并报告；不做 `reset/checkout/clean`。shell 命令、扩展、MCP 直接写入、外部系统及异常断电没有可靠归属，不自动撤销。未收到回滚确认时先检查工作树。存在冲突可查看 Freehand 会话的 `orca-turns/<id>/edits.json`，其中可能有旧文件内容，勿对外分享。
+
+## 扩展与 MCP
+
+仅允许与本机核验值及位置均匹配的 Orca 内置脚本，或明确批准的扩展入口。未知显式扩展拒绝启动。Pi 的 `~/.pi/agent/mcp.json` 或可信工作树的 `.pi/mcp.json` 中的服务须逐项批准；未批准或配置变化的项不启动并提示。授权具体操作、能力边界见 [集成说明](docs/integrations.md)。
+
+## 测试和构建
+
+在 Windows x64、Python 3.12 的 PowerShell 执行，构建输出目录必须不存在：
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
 .\.venv\Scripts\python.exe -I -B -m unittest discover -s tests -v
 .\.venv\Scripts\python.exe -I -B build_windows.py dist/candidate
+$env:BRIDGE_TEST_EXE = (Resolve-Path .\dist\candidate\FreehandOrca.exe).Path
+python -I -B -m unittest discover -s tests -p test_host.py -v
+python -I -B tests/orca_smoke.py $env:BRIDGE_TEST_EXE
+Remove-Item Env:BRIDGE_TEST_EXE
 ```
 
-请使用不存在的输出目录。构建先以没有 Python 的 PATH 和临时 Freehand 配置运行 `--version` 与无会话 RPC 探测，通过后才生成 `FreehandOrca.exe` 和 `release.json`。清单的 SHA-256 用于校验文件一致性，不是发布者签名。只运行自己构建或信任的版本。不会安装到本机，也不会改 Orca。
+`test_host.py` 用已安装的 Freehand 与回环模拟端点，不发真实模型请求。`orca_smoke.py` 显式启动临时本机 Orca 主机、禁用配对、使用独立配置和临时目录，并只结束该测试服务。不要将测试结果理解为所有远程提供方均已实测。`release.json` 检验文件一致性，不代替发布者签名。
 
-## 使用
-
-在 Orca 新建聊天时选择 **Pi → 聊天 (Chat)**，确认模型名为 **Freehand · GPT-6.3-Astra**（ID `freehand/gpt-6.3-astra`）。不要用 CLI 视图或恢复旧 Pi 会话。已在运行的 Pi 进程不会热切换。全局默认 Agent 和外部终端 `pi` 不变。
-
-- 本机命令：`%LOCALAPPDATA%\Programs\FreehandOrca\FreehandOrca.exe`。
-- 旧版 v1.0.4 的适配器和 exe 同目录，使用本机的 Python 3.12 和 `%LOCALAPPDATA%\Programs\Freehand\resources\freehand\freehand.exe`。v1.1.0 起运行不再依赖 Python 安装路径。
-- Freehand 自行登录、选择模型、加载项目规则与技能、压缩上下文及执行工具。适配器仅读取 Freehand 的本地配置和模型信息，不需要额外 API Key。更换模型后请新建聊天。
-- 适配器只把当轮用户文本通过 stdin 传给 `freehand -p - --json`，续聊指定 `--resume` 完整 ID。不会调用 `pi`、导入 Pi SDK、加载 Pi 扩展、拼接历史或转发 Pi 系统提示。Orca 的 Pi 专属扩展、追加指令、Pi 权限钩子和 Pi MCP 不会转交给 Freehand。
-- 仅用于允许 Freehand 自己执行命令和编辑文件的可信工作区。Freehand 无界面模式不提供逐项交互审批；未被 Freehand 信任的目录可能不加载当地 AGENTS.md 或技能。遇到 Orca 只读、禁用工具等受限请求，适配器拒绝执行。不要将它视作沙箱。
-- 新聊天绑定独立 Freehand 会话。对话内容保存在 Orca、`%USERPROFILE%\.freehand\sessions` 和 `%USERPROFILE%\.freehand\orca-bridge\sessions`（自定义 `FREEHAND_HOME` 时对应移动）。后者是包含消息、用量和关联 ID 的展示记录，**不作为模型的输入**。删除其中一处不会自动清除其他地方。
-- 支持文本流式回复、同一目录继续聊天、工具状态摘要、停止和推理强度；执行和原始工具结果留给 Freehand。暂不支持图片、Pi 插件与斜杠命令、Pi 手动压缩、跨目录 fork、运行中插话或导入旧 Pi 聊天。取消不回滚已写入的文件。
-
-## 恢复原 Pi
-
-在 **Orca 设置 → 智能体 → 已安装 → Pi → 命令** 清空自定义路径，按 Tab 保存（原来为默认值 `pi`）。然后新建 Pi Chat。用 `orca agent models --agent pi --json` 查看模型是否恢复。不要在仍需使用 Freehand Chat 历史时通过原 Pi 加载这些桥接会话。若要卸载，在恢复设置、结束适配器进程后再移除 `FreehandOrca` 安装目录。无需修改 PATH、原 Pi、Orca 安装包或数据库。
-
-## 源码及测试
-
-- `freehand_pi.py`：纯 Python 标准库实现的协议适配器。
-- `build_windows.py`：使用固定版本的 PyInstaller 将标准库和适配器一并打包。
-- `python -I -B tests/test_bridge.py -v`：使用离线模拟器，不需要登录或模型调用。`tests` 目录不参与正式运行。
-- 实机端到端验证：独立 Orca host 创建 `structured` 原生聊天，第一轮记住测试标记，第二轮未重复标记，正确取回；两轮合计一个 Freehand 会话、两次模型请求、零工具调用。桌面端仅检查了实际配置与模型发现，没有额外发送测试消息。
-
-## 仓库与安装目录
-
-- 本机源码仓库：`.`。`v1.0.4` 是初次接入时的桥接版本，不是 Pi、Orca 或 Freehand 的版本号。
-- Orca 调用 `%LOCALAPPDATA%\Programs\FreehandOrca\FreehandOrca.exe`，而非仓库里的开发副本。Git 提交、切换分支、打标签或重新构建均不会改变运行中的安装版本。发布时需要单独部署并验证。
-- `dist` 只存本机构建产物，不纳入 Git。再次构建请提供一个新目录，例如 `python -I -B build_windows.py dist/candidate`。
-- [更新后的兼容检查及自动维护方案](docs/compatibility.md)（内置本地自检，无常驻服务）。
+[自检、升级和回退](docs/compatibility.md) · [扩展与数据边界](docs/integrations.md) · [独立 Agent 调研](docs/native-agent.md)
