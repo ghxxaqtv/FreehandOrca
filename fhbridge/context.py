@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import subprocess
 
+from . import orca_trust
 from .compat import Incompatible, local_file, read_json
 
 MAX_IMAGES = 8
@@ -53,7 +54,7 @@ def image_items(parts):
 def git(cwd, *args):
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith('GIT_')}
     proc = subprocess.run(
-        ['git', '-C', str(cwd), *args],
+        ['git', '-c', 'core.fsmonitor=false', '-C', str(cwd), *args],
         env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -90,43 +91,113 @@ def repository(cwd):
         return None
 
 
-def trust(cwd, projects):
-    """Inherit only from a registered and explicitly trusted sibling, never write global settings."""
-    if not isinstance(projects, dict):
-        return False
-    repo = repository(cwd)
-    root = repo[0] if repo else cwd.resolve()
-    values = {Path(k): v for k, v in projects.items() if isinstance(k, str)}
-    if any(values.get(folder) == 'untrusted' for folder in [cwd, *cwd.parents] if folder.is_relative_to(root)):
-        return False
-    if root in values:
-        return values[root] == 'trusted'
-    if not repo:
-        return False
-    for other in repo[2]:
-        if other == root or values.get(other) != 'trusted':
-            continue
-        origin = repository(other)
-        if origin and origin[0] == other and origin[1] == repo[1] and root in origin[2]:
-            return True
-    return False
+GRANTED = {'trusted', 'inherited', 'orca-project', 'orca-worktree'}
 
 
-def report(home, cwd):
+def decision(cwd, projects, catalog=None):
+    """Compute trust for exactly this checkout. An Orca entry is not a recursive path grant."""
     cwd = Path(cwd).resolve(strict=True)
     if not cwd.is_dir():
         raise ValueError('Expected a project folder.')
-    cfg = read_json(home / 'config.json')
-    projects = cfg.get('projects', {})
     repo = repository(cwd)
     root = repo[0] if repo else cwd
-    explicit = {Path(k): v for k, v in projects.items()}.get(root) if isinstance(projects, dict) else None
-    allowed = trust(cwd, projects)
+
+    def result(reason):
+        return dict(
+            root=str(root),
+            projectInstructions=reason in GRANTED,
+            registeredGitWorktree=repo is not None,
+            decision=reason,
+        )
+
+    if projects is None:
+        projects = {}
+    if not isinstance(projects, dict):
+        return result('invalid-settings')
+    values = {}
+    for name, level in projects.items():
+        if isinstance(name, str) and values.get(Path(name)) != 'untrusted':
+            values[Path(name)] = level
+    if any(values.get(d) == 'untrusted' for d in (cwd, *cwd.parents) if d.is_relative_to(root)):
+        return result('untrusted')
+    if root in values:
+        return result('trusted' if values[root] == 'trusted' else 'untrusted')
+    # Preserve Freehand's own grants independently of any transient Orca registration.
+    if repo:
+        for source in repo[2]:
+            if source != root and values.get(source) == 'trusted' and same_repo(source, repo):
+                return result('inherited')
+    catalog = catalog if catalog is not None else orca_trust.catalog()
+    if catalog.state != 'enabled':
+        return result('not-trusted')
+    for directory in (cwd, *cwd.parents):
+        if not directory.is_relative_to(root):
+            break
+        entry = catalog.entries.get(directory)
+        if entry and entry.blocked:
+            return result('orca-' + entry.blocked)
+    direct = catalog.entries.get(root)
+    if direct:
+        if direct.kind == 'git' and repo:
+            return result('orca-project')
+        if direct.kind == 'folder' and cwd == root:
+            return result('orca-project')
+        return result('not-trusted')
+    if repo:
+        for source in repo[2]:
+            entry = catalog.entries.get(source)
+            if (
+                source != root
+                and source not in values
+                and entry
+                and not entry.blocked
+                and entry.kind == 'git'
+                and same_repo(source, repo)
+            ):
+                return result('orca-worktree')
+    return result('not-trusted')
+
+
+def same_repo(source, repo):
+    origin = repository(source)
+    return bool(origin and origin[0] == source and origin[1] == repo[1] and repo[0] in origin[2])
+
+
+def trust(cwd, projects):
+    return decision(cwd, projects)['projectInstructions']
+
+
+def had_project_context(folder, config):
+    # This marker is a revocation guard, NOT a grant. It never authorizes this or a later turn.
+    return bool(config.get('project_instructions') or (folder / 'orca-context.json').is_file())
+
+
+def report(home, cwd):
+    return decision(cwd, read_json(home / 'config.json').get('projects', {}))
+
+
+def orca_report(home):
+    projects = read_json(home / 'config.json').get('projects', {})
+    catalog = orca_trust.catalog()
+    rows = []
+    for path, entry in catalog.entries.items():
+        reason = entry.blocked
+        if not reason:
+            try:
+                if not path.is_dir() or path.resolve() != path:
+                    reason = 'missing-or-linked'
+                else:
+                    reason = decision(path, projects, catalog)['decision']
+            except (ValueError, OSError, RuntimeError):
+                reason = 'unavailable'
+        rows.append(dict(path=str(path), kind=entry.kind, decision=reason, automatic=reason == 'orca-project'))
     return dict(
-        root=str(root),
-        projectInstructions=allowed,
-        registeredGitWorktree=repo is not None,
-        decision=explicit or ('inherited' if allowed else 'not-trusted'),
+        ok=catalog.state != 'unavailable',
+        state=catalog.state,
+        scope='bridge-only',
+        automatic=sum(x['automatic'] for x in rows),
+        skipped=catalog.skipped,
+        projects=rows,
     )
 
 

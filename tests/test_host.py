@@ -359,3 +359,38 @@ for raw in sys.stdin:
             c.ask('prompt', ok=False, message='invalid', images=[dict(PNG, mimeType='image/jpeg')])
             c.ask('prompt', ok=False, message='invalid', images=[PNG] * 9)
         self.assertFalse(self.requests)
+
+    def test_orca_dynamic_scope_and_revocation_on_live_worker(self):
+        from test_orca_trust import profile
+
+        base = self.home / 'orca'
+        self.env['ORCA_USER_DATA_PATH'] = str(base)
+        self.cfg['projects'] = {}
+        row = {'kind': 'folder', 'path': str(self.cwd)}
+        (self.cwd / 'AGENTS.md').write_text('ORCA_PROJECT_SENTINEL')
+        profile(base, [])
+        with self.start() as c:
+            path = c.ask('get_state')['sessionFile']
+            self.assertIn('LOCAL_OK', str(c.prompt('unregistered')[-2]))
+            self.assertNotIn('ORCA_PROJECT_SENTINEL', str(self.requests[-1]['messages']))
+            profile(base, [row])
+            self.assertIn('LOCAL_OK', str(c.prompt('first')[-2]))
+            self.assertIn('ORCA_PROJECT_SENTINEL', str(self.requests[-1]['messages']))
+            session = next((self.home / 'sessions').iterdir())
+            self.assertIs(compat.read_json(session / 'config.json')['project_instructions'], False)
+            self.assertTrue((session / 'orca-context.json').is_file())
+            self.assertIn('LOCAL_OK', str(c.prompt('ordinary followup')[-2]))
+            self.assertEqual(str(self.requests[-1]['messages']).count('ORCA_PROJECT_SENTINEL'), 1)
+            profile(base, [])
+            self.assertIn('TRUST_REVOKED', c.ask('prompt', message='must not send', ok=False))
+        with self.start('--session', path) as c:
+            self.assertIn('TRUST_REVOKED', c.ask('prompt', message='still denied', ok=False))
+        self.assertEqual(len(self.requests), 3)
+        with self.start() as c:
+            c.prompt('new after removal')
+        self.assertNotIn('ORCA_PROJECT_SENTINEL', str(self.requests[-1]['messages']))
+        profile(base, [row])
+        with self.start('--no-context-files') as c:
+            c.prompt('without context')
+        self.assertNotIn('ORCA_PROJECT_SENTINEL', str(self.requests[-1]['messages']))
+        self.assertEqual(compat.read_json(self.home / 'config.json')['projects'], {})

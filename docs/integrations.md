@@ -1,11 +1,27 @@
 # 扩展、MCP 与数据边界
 
+## 自动信任 Orca 项目
+
+v1.5.0 在每次发起桥接请求、分叉和原生工作进程启动时核对当前配置。不扫描磁盘上的其他仓库，不安装后台任务，不写 Orca 或 Freehand 的信任库。`--orca-trust --json` 是只读清单，包含项目路径，不在诊断日志中记录这些路径。
+
+```powershell
+$exe = "$env:LOCALAPPDATA\Programs\FreehandOrca\FreehandOrca.exe"
+& $exe --orca-trust --json
+& $exe --check-project 'D:\path\to\checkout' --json
+```
+
+- `orca-project`：本机当前 Orca 配置下的项目。自动信任开关必须明确开启。只允许路径规范的本地固定盘目录。排除远端主机、网络共享、已隐藏项目、单独要求询问的项目、重复或格式不明记录；普通文件夹不向未登记的子目录、父目录或嵌套仓库传递权限。
+- `orca-worktree`：实际 Git 登记的同一仓库工作树。核对 Git 公共目录、登记列表和工作树元数据的反向链接。目标在 Freehand 中标记为 `untrusted` 时始终阻止继承。若来源被明确拒绝，也不能作为授权来源。
+- `trusted` / `inherited`：来自 Freehand 既有手动信任，不由 Orca 删除。`projectInstructions` 是最终结果。关闭 Orca 的自动信任或设为「让 Agent 询问」只停用来自 Orca 的自动授权；要禁止独立手动授权，需要另在 Freehand 撤销。
+- 新增项目可在下一次发送时加载上下文。移除或隐藏项目后，后续请求重新检查；若旧会话已载入被撤销的指令，返回 `TRUST_REVOKED`，用新聊天继续。已发送的输入、旧记录或已运行的命令不会倒退。会话文件 `orca-context.json` 只标记需要复核，不授予权限。代码执行扩展和 Pi MCP 的额外许可仍是必要的，项目登记不替代这些授权。
+- `--doctor --json` 的 `orcaProjectTrust` 为 `enabled`、`disabled` 或 `unavailable`。Orca 1.4.324 CLI 的项目清单不返回全局开关，因此从 `%APPDATA%\Orca`（或 `ORCA_USER_DATA_PATH`）按配置索引定位当前本地 profile，以 SQLite `mode=ro` 单次读取当前开关与项目行。缺失、数据库不可读、切换中或结构不兼容则不自动授权，不沿用旧缓存。更新 Orca 后可运行 `--orca-trust` 和 `tests/orca_smoke.py` 复核。
+
 ## 入口授权
 
 以下命令针对选定的 `$env:FREEHAND_HOME`，未设时为 `$HOME\.freehand`。以实际路径和名字替换示例。**授权就是允许本机代码执行**，仅审查后使用。桥接层不为扩展或 MCP 提供额外沙箱，子进程使用当前 Windows 用户权限。
 
 ```powershell
-$exe = (Resolve-Path .\dist\v1.4.0\FreehandOrca.exe).Path
+$exe = (Resolve-Path .\dist\v1.5.0\FreehandOrca.exe).Path
 & $exe --approvals --json
 & $exe --approve-extension 'D:\trusted\my-extension.ts' --json
 & $exe --approve-mcp "$HOME\.pi\agent\mcp.json" --server docs --json

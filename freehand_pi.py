@@ -117,6 +117,8 @@ class Journal:
         self.id = str(uuid.uuid4())
         self.fork = None
         if args.fork:
+            if args.no_context_files:
+                raise ValueError('A fork needs project context. Start a new chat instead.')
             if args.session or args.no_session:
                 raise ValueError('Use --fork with a new, persistent chat only.')
             self.fork = context.fork_context(
@@ -551,6 +553,12 @@ class Bridge:
                 raise ValueError('Expected steer or followUp.')
             item = dict(ticket=uuid.uuid4().hex, text=text, images=parts, kind=behavior)
             if self.busy:
+                if (
+                    self.native
+                    and self.features.get('trusted')
+                    and not context.report(HOME, self.log.cwd)['projectInstructions']
+                ):
+                    raise compat.Incompatible('TRUST_REVOKED', 'Project trust changed. Start a new chat.')
                 if self.cancel.is_set() or len(self.pending) >= 16:
                     raise ValueError('Turn stopping or queue full.')
                 if parts and not self.native:
@@ -613,6 +621,17 @@ class Bridge:
     def prepare(self):
         cfg = read_json(HOME / 'config.json')
         trusted = not self.options.no_context_files and context.trust(self.log.cwd, cfg.get('projects', {}))
+        if self.log.sid and not trusted:
+            prior = read_json(HOME / 'sessions' / self.log.sid / 'config.json')
+            if context.had_project_context(HOME / 'sessions' / self.log.sid, prior):
+                raise compat.Incompatible(
+                    'TRUST_REVOKED',
+                    'Project is no longer trusted. Start a new chat without its prior instructions.',
+                )
+        if self.log.fork and not trusted:
+            raise compat.Incompatible(
+                'TRUST_REVOKED', 'The target must still be trusted to import fork history.'
+            )
         return dict(
             instructions=context.supplements(self.options, self.log.cwd, trusted),
             trusted=trusted,
@@ -805,6 +824,9 @@ def main(command=None):
         metavar='DIRECTORY',
         help='Report Freehand project context trust without modifying settings',
     )
+    modes.add_argument(
+        '--orca-trust', action='store_true', help='Show live local Orca registrations; no settings are modified'
+    )
     modes.add_argument('--approve-extension', type=Path, metavar='JS_OR_TS')
     modes.add_argument('--approve-mcp', type=Path, metavar='MCP_JSON')
     modes.add_argument('--approvals', action='store_true')
@@ -846,6 +868,9 @@ def main(command=None):
         try:
             if args.doctor:
                 info = compat.doctor(HOME, check_orca=args.check_orca)
+                info['orcaProjectTrust'] = context.orca_trust.catalog().state
+                if info['orcaProjectTrust'] == 'unavailable':
+                    info['warnings'].append('ORCA_TRUST_UNAVAILABLE')
                 enhanced = info.get('freehand') in native.SUPPORTED and bool(
                     native.runtime_path(compat.selected(HOME))
                 )
@@ -858,6 +883,8 @@ def main(command=None):
                 except compat.Incompatible:
                     info['extensionLoaderDetected'] = False
                     info['warnings'].append('PI_EXTENSION_LOADER_MISSING')
+            elif args.orca_trust:
+                info = context.orca_report(HOME)
             elif args.check_project:
                 info = context.report(HOME, args.check_project)
             elif args.approve_extension or args.approve_mcp or args.approvals or args.revoke:

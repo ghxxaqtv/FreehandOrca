@@ -196,7 +196,7 @@ def hosted(home, req):
     opts = dict(model=req['model'], reasoning_effort=req['level'])
     allowed = context.trust(cwd, session.load_settings().get('projects', {})) and not req['noContext']
     if allowed != req['trusted']:
-        raise ValueError('Trust changed while launching')
+        raise compat.Incompatible('TRUST_CHANGED', 'Trust changed while launching.')
     if session.sessions_dir().resolve() != home / 'sessions':
         raise ValueError('Unexpected Freehand home')
     sid = req['sid']
@@ -209,15 +209,22 @@ def hosted(home, req):
             or Path(compat.read_json(folder / 'config.json')['workdir']).resolve() != cwd
         ):
             raise ValueError('Wrong working directory')
-        if not allowed and compat.read_json(folder / 'config.json').get('project_instructions'):
-            raise ValueError('Trust revoked. Start a new session.')
+        cfg = compat.read_json(folder / 'config.json')
+        prior = context.had_project_context(folder, cfg)
+        if not allowed and prior:
+            raise compat.Incompatible('TRUST_REVOKED', 'Project trust revoked. Start a new session.')
     else:
+        prior = False
         folder = session.create(cwd, interactive=False, overrides=opts)
         cfg = compat.read_json(folder / 'config.json')
         if Path(cfg['workdir']).resolve() != cwd:
             raise ValueError('Unexpected session workdir')
-        cfg['project_instructions'] = allowed
-        compat.save_json(folder / 'config.json', cfg)
+        # Never enable a Freehand session permission on the strength of a bridge-only decision.
+        if not allowed and cfg.get('project_instructions'):
+            cfg['project_instructions'] = False
+            compat.save_json(folder / 'config.json', cfg)
+    if allowed and not prior and not cfg.get('project_instructions'):
+        compat.save_json(folder / 'orca-context.json', {'requiresRecheck': True})
     emit('session', schema=1, id=folder.name, resumed=bool(sid))
     owned = edits.Edits(cwd, folder / 'orca-turns' / uuid.uuid4().hex)
     with Integrations(req, home, folder) as plugins:
@@ -241,7 +248,7 @@ def hosted(home, req):
             from freehand import usercommands
 
             text = usercommands.expand(cwd, text, project=allowed, taken=()) or text
-        if not sid or not agent.items:
+        if not sid or not agent.items or (allowed and not prior):
             text = session.context_block(cwd, project=allowed) + context.fork_text(req.get('fork')) + text
         parts = context.image_items(req['images'])
         threading.Thread(target=delivery.controls, daemon=True).start()

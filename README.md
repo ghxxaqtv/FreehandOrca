@@ -6,13 +6,14 @@
 
 ## 入口与发布
 
-源码仓库 `.` 和安装目录分离。`dist\v1.4.0` 是本机编译产物，Git 只保存源码。Git 提交、切换分支或重新构建不会改变 Orca 正在使用的版本。
+源码仓库 `.` 和安装目录分离。`dist\v1.5.0` 是本机编译产物，Git 只保存源码。Git 提交、切换分支或重新构建不会改变 Orca 正在使用的版本。
 
 ```powershell
 cd .\FreehandOrca
-$exe = (Resolve-Path .\dist\v1.4.0\FreehandOrca.exe).Path
+$exe = (Resolve-Path .\dist\v1.5.0\FreehandOrca.exe).Path
 $dest = "$env:LOCALAPPDATA\Programs\FreehandOrca"
 & $exe --doctor --check-orca --json
+& $exe --orca-trust --json
 & $exe --status-at $dest --json
 & $exe --check-project '.' --json
 ```
@@ -32,7 +33,8 @@ Orca 设置 → 智能体 → 已安装 → Pi → 命令：`%LOCALAPPDATA%\Prog
 ## 给 Orca 派单者
 
 - `--spec` 仍是任务正文。`--append-system-prompt` 加入 Freehand 的系统层，接受文本或 UTF-8 文件；`--skill` 支持单个 Markdown、技能目录或含子技能的目录。不将 Pi 整套提示词或历史拼进每一轮。关键验收标准宜直接写入任务正文，受限、缺失或超出预算的显式上下文会报错。
-- 用 `--check-project <真实工作树路径> --json` 检查 `projectInstructions` 和 `decision`。新子树要与**来源已在 Freehand 中信任**的检出目录共享实际 Git 仓库，且双方都登记在 `git worktree list`，才继承对本地 `AGENTS.md` 和技能的读取权限。已明确拒绝的目标绝不继承。若没有受信任来源，请自行在 Freehand 核实并信任来源，再新建聊天。不会写全局信任设置或自动放行项目里的可执行扩展。`--no-context-files` 禁止项目继承。信任不等于沙箱。
+- **v1.5.0 自动信任**：在当前本机 Orca 配置中打开「启动智能体时自动信任文件夹」，已登记且未单独设为「让 Agent 询问」的 Git 项目和普通文件夹就能读取 `AGENTS.md` 与本地技能，无需再逐一到 Freehand 中确认。可信来源的 Git 子工作树需同时满足同仓和实际登记关系，普通文件夹仅限目录本身，明确拒绝优先。`--no-context-files` 禁用项目上下文。
+- 信任只在桥接器内动态判断，不写入 Freehand 全局项目列表，不开启独立 Freehand 的会话权限。新添加项目在下一轮识别，移除、隐藏或关闭授权后，已载入指令的旧聊天会被拦截，请另开聊天。正在执行的任务不会因此被强行停止。**原有 Freehand 手动授权与 Orca 独立**。`--orca-trust --json` 查看本机项目列表，`--check-project <绝对路径> --json` 查看工作树的最终判断。详情见 [信任规则](docs/integrations.md#自动信任-orca-项目)。
 - `prompt.images`：PNG / JPEG / WebP / GIF，每条最多 8 张、解码后合计 16 MiB；最终还受提供方、模型和 Orca 限制。支持图片单发。图片数据会保存在本地会话中。
 - 运行中用 `orca agent send <会话> '补充要求' --now --json` 发插话，对应 Pi `steer`。Freehand 能在流中接收时立即交付，否则在下一安全边界处理；尚未交付的消息转到下轮。`--after` / `follow_up` 等待当前轮完成。队列上限 16 条；取消清空等待项；错误不自动重试。并非每个模型都能在生成中的同一 token 处打断。
 - `--fork <桥接会话 JSONL 绝对路径>` 创建独立会话，不是把 `--session` 指向别的目录。可在同目录或受信任的同仓登记工作树之间分叉；只复制已完成的用户/助手文字和新的工作目录上下文，不复制图片、工具输出、设置、旧系统指令或凭证。原对话正文若含敏感信息仍随文字带入。超大历史拒绝而不截断。分叉后父子各自续聊。

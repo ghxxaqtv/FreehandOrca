@@ -54,6 +54,7 @@ def main(exe):
             raise ValueError(data.get('error'))
         return data.get('result', {})
 
+    (root / 'work/AGENTS.md').write_text('ORCA_AUTOTRUST_SENTINEL', encoding='utf8')
     requests = []
     arrived = threading.Event()
     resume = threading.Event()
@@ -114,6 +115,11 @@ def main(exe):
         else:
             raise RuntimeError('Host startup timed out')
         call('repo', 'add', '--kind', 'folder', '--path', str(root / 'work'))
+        trust = json.loads(
+            subprocess.check_output([exe, '--orca-trust', '--json'], env=env, cwd=root, timeout=15)
+        )
+        print('Live catalog:', trust['state'], trust['automatic'], flush=True)
+        assert trust['automatic'] == 1
         models = call('agent', 'models', '--agent', 'pi')['models']
         assert [m['id'] for m in models] == ['freehand/test-local'], models
         print('Model discovery OK', flush=True)
@@ -150,6 +156,11 @@ def main(exe):
         assert (
             len(requests) == 2 and 'STEER_SENTINEL' in str(requests[1]) and 'FIRST_SENTINEL' in str(requests[0])
         )
+        assert 'ORCA_AUTOTRUST_SENTINEL' in str(requests[0]['messages'])
+        assert not json.loads((root / 'fh/config.json').read_bytes()).get('projects')
+        native_session = next((root / 'fh/sessions').iterdir())
+        assert json.loads((native_session / 'config.json').read_bytes())['project_instructions'] is False
+        print('Automatic project instructions and unchanged Freehand settings: OK', flush=True)
         assert (root / 'work/bridge-fixture.txt').read_text() == 'test'
         print('Real Orca + native Freehand + local model: OK', flush=True)
     finally:
