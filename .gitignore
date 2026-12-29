@@ -1,0 +1,17 @@
+# Local builds and Python environments
+/dist/
+/build/
+/.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Test hosts, local credentials and session data
+/.lab/
+/.freehand/
+/.pi/
+.env
+.env.*
+auth.json
+*.log
+*.jsonl
