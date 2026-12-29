@@ -1,52 +1,63 @@
-"""Make a single, absolute command for Orca's Agent Command field. No pip dependencies."""
-from pathlib import Path
+"""Build a self-contained Windows x64 binary with the pinned build environment."""
+from __future__ import annotations
+
 import argparse
+import hashlib
+import json
 import os
+from pathlib import Path
+import platform
 import subprocess
 import sys
 import tempfile
 
-# Quote arbitrary arguments for CreateProcess (not cmd.exe). Do not invoke the shell.
-SOURCE = r'''using System;
-using System.Diagnostics;
-using System.IO;
-using System.Text;
-class FreehandOrca {
-    static string Quote(string value) {
-        var q = new StringBuilder("\""); int n = 0;
-        foreach (char c in value) {
-            if (c == '\\') { n++; continue; }
-            q.Append('\\', c == '\"' ? n*2+1 : n); n=0; q.Append(c);
-        }
-        return q.Append('\\', n*2).Append('\"').ToString();
-    }
-    static int Main(string[] argv) {
-        string script = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "freehand_pi.py");
-        string args = "-I -B " + Quote(script) + " " + string.Join(" ", Array.ConvertAll(argv, Quote));
-        var info = new ProcessStartInfo(@"$PYTHON", args);
-        info.UseShellExecute = false;
-        using (var p = Process.Start(info)) { p.WaitForExit(); return p.ExitCode; }
-    }
-}'''
+BASE = Path(__file__).resolve().parent
+NAME = 'FreehandOrca'
 
 
-def build(out):
-    compiler = Path(os.environ['SystemRoot']) / 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
-    script = Path(__file__).with_name('freehand_pi.py').resolve()
-    out.mkdir(exist_ok=True, parents=True)
-    exe = out / 'FreehandOrca.exe'
-    if exe.exists() or (out / script.name).exists():
-        sys.exit('Output exists; choose a new empty directory. No files overwritten.')
-    with tempfile.TemporaryDirectory() as tmp:
-        src = Path(tmp) / 'FreehandOrca.cs'
-        src.write_text(SOURCE.replace('$PYTHON', sys.executable), encoding='utf-8-sig')
-        subprocess.run([str(compiler), '/nologo', '/target:exe', '/out:'+str(exe), str(src)], check=True)
-        (out / script.name).write_bytes(script.read_bytes())
-    subprocess.run([str(exe), '--version'], check=True)
-    print(exe)
+def smoke(exe: Path, version: str) -> None:
+    # Simulate the end user's machine: no Python on PATH, no model, no existing sessions.
+    with tempfile.TemporaryDirectory(prefix='fh-构建 ') as tmp:
+        system = os.environ['SystemRoot']
+        env = dict(os.environ, PATH=os.pathsep.join([system, str(Path(system) / 'System32')]),
+                   FREEHAND_HOME=tmp, PYTHONHOME='missing', PYTHONPATH='missing')
+        (Path(tmp) / 'config.json').write_text('{"model":"fixture"}', encoding='utf-8')
+        opts = dict(cwd=tmp, capture_output=True, env=env, timeout=30, check=True)
+        if subprocess.run([exe, '--version'], **opts).stdout.strip().decode() != version:
+            raise RuntimeError('Launcher version mismatch')
+        probe = subprocess.run([exe, '--mode', 'rpc', '--no-session', '--no-tools', '--no-mcp'],
+                               input=b'{"id":"probe","type":"get_available_models"}\n', **opts)
+        model = json.loads(probe.stdout)['data']['models'][0]
+        if (model['provider'], model['id']) != ('freehand', 'fixture') or (Path(tmp) / 'sessions').exists():
+            raise RuntimeError('Unexpected RPC response')
+
+
+def build(out: Path) -> None:
+    if os.name != 'nt' or platform.machine().lower() not in ('amd64', 'x86_64') or sys.maxsize <= 2**32:
+        sys.exit('Build on 64-bit Windows with 64-bit Python.')
+    if out.exists():
+        sys.exit(f'Refusing to overwrite {out}. Choose a fresh release directory.')
+    version = subprocess.check_output([sys.executable, '-I', '-B', BASE / 'freehand_pi.py', '--version'],
+                                      text=True).strip()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='fh-build-', dir=out.parent) as tmp:
+        tmp = Path(tmp)
+        release = tmp / 'release'
+        subprocess.run([sys.executable, '-I', '-m', 'PyInstaller', '--onefile', '--console',
+                        '--noupx', '--clean', '--log-level', 'WARN', '--name', NAME,
+                        '--distpath', release, '--workpath', tmp / 'build', '--specpath', tmp,
+                        BASE / 'freehand_pi.py'], check=True, cwd=BASE,
+                       env=dict(os.environ, PYINSTALLER_CONFIG_DIR=str(tmp / 'cache')))
+        exe = release / (NAME + '.exe')
+        smoke(exe, version)
+        manifest = {'name': NAME, 'version': version, 'platform': 'win-x64', 'file': exe.name,
+                    'sha256': hashlib.sha256(exe.read_bytes()).hexdigest()}
+        (release / 'release.json').write_text(json.dumps(manifest, indent=2)+'\n', encoding='utf-8')
+        release.rename(out)
+    print(f'{out / exe.name} ({version}): version and offline RPC smoke tests passed')
 
 
 if __name__ == '__main__':
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('dir', nargs='?', default='dist')
-    build(Path(p.parse_args().dir).resolve())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('dir', type=Path, help='Fresh directory, e.g. dist/v1.1.0')
+    build(parser.parse_args().dir.resolve())

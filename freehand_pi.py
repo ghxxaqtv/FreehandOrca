@@ -18,7 +18,7 @@ import threading
 import time
 import uuid
 
-VERSION = '1.0.4'  # version of this adapter, not an installed Pi version
+VERSION = '1.1.0'  # version of this adapter, not an installed Pi version
 FREEHAND = [str((Path(os.environ.get('LOCALAPPDATA') or Path.home() / 'AppData/Local') / 'Programs/Freehand/resources/freehand/freehand.exe'))]
 HOME = Path(os.environ.get('FREEHAND_HOME') or Path.home() / '.freehand').resolve()
 ROOT = HOME / 'orca-bridge' / 'sessions'
@@ -49,6 +49,10 @@ def read_json(file):
 def child_env():
     # Only Freehand resolves credentials. No Pi contact, hooks, session or prompt variables.
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith(('PI_', 'ORCA_PI_', 'FREEHAND_SESSION'))}
+    if getattr(sys, 'frozen', False):
+        # Freehand Desktop embeds a different Python runtime. Do not hand it our unpack directory.
+        env = {k: v for k, v in env.items() if not k.upper().startswith('_PYI_')}
+        env['PYINSTALLER_RESET_ENVIRONMENT'] = '1'
     env.update(FREEHAND_HOME=str(HOME), PYTHONUTF8='1', PYTHONIOENCODING='utf-8')
     return env
 
@@ -499,6 +503,11 @@ class Bridge:
 
 
 def main():
+    if os.name == 'nt' and getattr(sys, 'frozen', False):
+        # Undo the bootloader's process-wide DLL search directory before launching external CLIs.
+        import ctypes
+        if not ctypes.windll.kernel32.SetDllDirectoryW(None):
+            raise ctypes.WinError()
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('--version', '-v', action='version', version=VERSION)
     parser.add_argument('--mode', choices=['rpc'], required=True)

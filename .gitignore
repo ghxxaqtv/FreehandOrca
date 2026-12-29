@@ -15,3 +15,5 @@ __pycache__/
 auth.json
 *.log
 *.jsonl
+
+.ruff_cache/
