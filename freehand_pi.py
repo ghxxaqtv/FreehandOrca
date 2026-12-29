@@ -21,7 +21,7 @@ import uuid
 # -I omits the script directory. Never search the user's workspace for bridge modules.
 if not getattr(sys, 'frozen', False):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fhbridge import VERSION, compat
+from fhbridge import VERSION, compat, diagnostics, releases
 from fhbridge.compat import SID, read_json
 
 HOME = Path(os.environ.get('FREEHAND_HOME') or Path.home() / '.freehand').resolve()
@@ -314,6 +314,10 @@ class Run:
             summary = result.get('summary') or ''
             if summary and not self.text.rstrip().endswith(summary.rstrip()):
                 self.delta(summary[len(self.text):] if summary.startswith(self.text) else '\n\n'+summary)
+        if reason == 'error':
+            diagnostics.log(HOME,'TURN_FAILED')
+        elif reason == 'aborted':
+            diagnostics.log(HOME,'TURN_ABORTED')
         m = self.close_reply(reason, error)
         self.emit('turn_end', message=m, toolResults=[])
         return reason == 'aborted'
@@ -412,7 +416,9 @@ class Bridge:
                 self.log.check_cwd(self.log.sid)
             # Only a real, permitted turn probes the installed Freehand. No model calls for probes.
             if self.command is None:
-                exe, _ = compat.preflight(HOME)
+                exe, info = compat.preflight(HOME)
+                if not info['cached']:
+                    diagnostics.log(HOME,'PREFLIGHT_OK')
                 command = [str(exe)]
             else:
                 command = self.command
@@ -427,6 +433,8 @@ class Bridge:
             try:
                 data = self.handle(req)
             except (ValueError, KeyError, OSError, TypeError) as err:
+                if isinstance(err, compat.Incompatible):
+                    diagnostics.log(HOME,err.code)
                 self.response(req, error=str(err))
                 return
             self.response(req, data)
@@ -460,6 +468,7 @@ class Bridge:
             code = p.wait()
         except (OSError, ValueError, KeyError, TypeError) as ex:
             error = 'Freehand transport: ' + str(ex)[:380]
+            diagnostics.log(HOME,getattr(ex,'code','TRANSPORT_ERROR'))
         finally:
             if p is not None and p.poll() is None:
                 stop_tree(p)
@@ -501,6 +510,10 @@ def main(command=None):
     modes.add_argument('--locate', action='store_true', help='List local CLI candidates without running them')
     modes.add_argument('--set-freehand', type=Path, metavar='ABSOLUTE_EXE', help='Verify and pin a trusted Freehand CLI')
     modes.add_argument('--doctor', action='store_true', help='Read-only diagnostics, no model calls')
+    modes.add_argument('--diagnostics', action='store_true', help='Show the latest local status codes')
+    modes.add_argument('--deploy-to', type=Path, metavar='ABS_DIR', help='Deploy this trusted release with backup')
+    modes.add_argument('--rollback-at', type=Path, metavar='ABS_DIR', help='Restore the previous installation')
+    modes.add_argument('--status-at', type=Path, metavar='ABS_DIR', help='Check installed and previous versions')
     parser.add_argument('--check-orca', action='store_true', help='Also query the active Orca model catalog')
     parser.add_argument('--json', action='store_true', help='Machine-readable maintenance result')
     parser.add_argument('--session')
@@ -523,11 +536,15 @@ def main(command=None):
         try:
             if args.doctor:
                 info = compat.doctor(HOME, check_orca=args.check_orca)
+            elif args.diagnostics:
+                info = diagnostics.recent(HOME)
+            elif args.deploy_to or args.rollback_at or args.status_at:
+                info = releases.manage(args, HOME)
             elif args.locate:
                 info = compat.locate(HOME)
             else:
                 info = compat.configure(HOME, args.set_freehand)
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, TypeError, KeyError) as exc:
             info = {'ok':False, 'errors':[getattr(exc, 'code', 'IO_FAILED')]}
         print(json.dumps(info, indent=None if args.json else 2))
         sys.exit(0 if info.get('ok', True) else 1)

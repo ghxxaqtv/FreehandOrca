@@ -26,3 +26,22 @@
 ## 验收范围
 
 在仓库运行 `python -I -B -m unittest discover -s tests -v` 可以离线回放模拟协议，不使用真实模型。完整验证需在独立目录新建 Pi Chat：先发随机标记，再不含标记地询问它。真实对话会消耗额度，不在自动检查中执行。Git 标签保存源码，不能自动替换已安装文件。如果上游已经不兼容，回退桥接也未必能解决。
+
+## 发布、回退和诊断（v1.3.0 起）
+
+**以下命令会在指定目录替换安装文件，必须在明确要部署时才运行。** 默认不会执行；不下载新版本。先关掉正在使用该安装目录的聊天。请从单独的受信任发行目录运行，保留同目录 `release.json`，路径必须是规范化后的绝对本机路径（不要用 Windows 8.3 短路径）。例如以下用的是测试目录而非生产目录：
+
+```powershell
+$dest = '.\build\sandbox'
+.\FreehandOrca.exe --status-at $dest --json
+.\FreehandOrca.exe --deploy-to $dest --json
+# 安装另一版之后，从发行目录（而非安装目录）可切回上一个版本：
+.\FreehandOrca.exe --rollback-at $dest --json
+.\FreehandOrca.exe --diagnostics --json
+```
+
+- 支持新的安装目录、已有受管安装和本机已核验的两份 v1.0.4 构建。未知 EXE、已变更的文件、替换失败或校验不匹配会拒绝覆盖。v1.0.4 的 `freehand_pi.py` 会保留在原位并验证，不要手工删除。只操作桥接目录，不修改 Orca、Pi 或 Freehand 的安装和设置。
+- 部署时检查候选清单、CLI 和模型配置，保留旧版到目标下的 `.fh-versions`，落盘切换意图并原子替换 EXE，使用临时配置执行版本和 RPC 检查。失败尝试复原，返回 `UPDATE_REVERTED`；`RECOVERY_PENDING` 表示复原未完成。因中断而留有 `pending.json` 时，再次运行 `--rollback-at` 会**只恢复**到上次操作前的状态。`action: recovered` 不表示安装完成。请核实 `--status-at` 后再决定下一步。`--rollback-at` 平时只在当前/上一个版本之间切换，无历史时拒绝。备份不自动清理。
+- 完整性校验不提供发布者身份保证；只使用自己构建的包和本人管理的安装目录。`--deploy-to` 不自动配置 Orca 入口，未提供从网络更新的功能。
+- 本地诊断位于 `$FREEHAND_HOME/orca-bridge/diagnostics`，只记录时间、桥接版本和固定事件码，不记录聊天、路径、凭证、工具参数或原始输出。按 UTC 天分文件，每日约 64 KiB，首次写入新日期时保留近 7 天，查看最多 50 条。正常的 Orca / Freehand 会话存储不属于这些诊断日志。
+- `python -I -B tests/release_smoke.py <候选exe> --previous <上一版exe>` 在临时文件夹验证实际切换、重复部署和回退；`--legacy-dir <旧版目录>` 可验证本机 v1.0.4。仅读 CLI 帮助和版本，不发送任务。
