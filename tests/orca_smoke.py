@@ -28,6 +28,9 @@ def main(exe):
     for p in ('work', 'home', 'app', 'local', 'fh', 'bin', 'profile'):
         (root / p).mkdir()
     shutil.copy2(exe, root / 'bin/pi.exe')
+    if (exe.parent / 'active.json').is_file():
+        shutil.copy2(exe.parent / 'active.json', root / 'bin/active.json')
+        shutil.copytree(exe.parent / 'versions', root / 'bin/versions')
     runtime = exe.parent / 'FreehandRuntime'
     if runtime.is_dir():
         shutil.copytree(runtime, root / 'bin/FreehandRuntime')

@@ -1,6 +1,6 @@
 # Rust 试验版 · 2.0.0-alpha.1
 
-`rust-rewrite` 从 `v1.5.0` 分出，保留原 Python 实现和发行工具。**没有替换正式安装，也没有修改 Orca 的 Pi 入口。** 这是 Windows x64 多文件试验包，不能单独分发 EXE。不要用 v1 的单文件部署器安装它。
+`rust-rewrite` 从 `v1.5.0` 分出，保留原 Python 实现和发行工具。直接构建不会改正式安装。已使用[固定入口](launcher.md)时，无需更改 Pi 配置，通过 `use v2.0.0-alpha.1` 切换即可。 这是 Windows x64 多文件试验包，不能单独分发 EXE。不要用 v1 的单文件部署器安装它。
 
 ## 本机试用
 
@@ -15,7 +15,7 @@ $exe = (Resolve-Path .\dist\v2.0.0-alpha.1\FreehandOrca.exe).Path
 
 以上操作不发模型请求。`--doctor --check-orca` 看到的是桌面 Orca 现有的 Pi 命令配置，不能代替新包验收。要用独立的临时 Orca 主机验证，运行 `python -I -B tests\orca_smoke.py $exe`。它只通过回环地址使用模拟模型，真实调用本机的 Orca、Freehand 和工具，创建并清理临时测试文件。
 
-若想手动试用，记下原来的 Pi 命令，在 Orca 设置 → 智能体 → Pi → 命令填入 `$exe` 对应的完整路径，保存后新开 Chat。保留同级 `FreehandRuntime` 子目录，再切回原路径即可恢复稳定版。两个版本共享 Freehand 的项目设置、授权和对话目录，**不要同时写同一个会话**。日常工作优先用稳定版；建议先用无重要文件的新目录测试。
+若不使用固定入口而想手动试用，记下原来的 Pi 命令，在 Orca 设置 → 智能体 → Pi → 命令填入 `$exe` 对应的完整路径，保存后新开 Chat。保留同级 `FreehandRuntime` 子目录，再切回原路径即可恢复稳定版。两个版本共享 Freehand 的项目设置、授权和对话目录，**不要同时写同一个会话**。日常工作优先用稳定版；建议先用无重要文件的新目录测试。
 
 ## 分工与限制
 

@@ -20,3 +20,5 @@ auth.json
 
 # Cargo artifacts on rust-rewrite
 /rust/target/
+
+/launcher/target/

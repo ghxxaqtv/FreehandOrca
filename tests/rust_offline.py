@@ -12,6 +12,7 @@ sys.path.insert(0, str(BASE))
 sys.path.insert(0, str(BASE / 'tests'))
 from build_windows import freeze
 import test_bridge
+from rust_slot import raw_binary
 
 
 class Offline(test_bridge.BridgeTests):
@@ -30,5 +31,5 @@ if __name__ == '__main__':
         out = tmp / 'fixture'
         freeze(tmp, out, 'FreehandRuntime', BASE / 'tests/fake_freehand.py', single=False)
         binary = out / 'FreehandOrca.exe'
-        shutil.copy2(args.rust, binary)
+        shutil.copy2(raw_binary(args.rust.resolve()), binary)
         unittest.main(argv=[sys.argv[0]], verbosity=2)

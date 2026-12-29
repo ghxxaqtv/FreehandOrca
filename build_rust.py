@@ -12,6 +12,7 @@ import tempfile
 BASE = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE))
 from build_windows import freeze, smoke
+from build_launcher import write_release
 
 
 def build(out):
@@ -46,6 +47,7 @@ def build(out):
         check = subprocess.check_output([exe, '--approvals', '--json'], env=env, cwd=tmp, timeout=12)
         if json.loads(check) != {'extensions': [], 'mcp': {}}:
             raise RuntimeError('Adapter smoke check failed')
+        write_release(folder, version)
         folder.rename(out)
     print(f'Rust preview {version}: {out}. Keep FreehandRuntime next to FreehandOrca.exe.')
 

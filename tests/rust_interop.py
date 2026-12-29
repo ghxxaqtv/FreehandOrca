@@ -12,6 +12,7 @@ from contextlib import contextmanager
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_host
+from rust_slot import raw_binary
 
 
 class TwoWay(unittest.TestCase):
@@ -112,7 +113,7 @@ class TwoWay(unittest.TestCase):
         tmp = self.local.home
         (tmp / 'config.json').write_text(json.dumps({'model': 'unused'}))
         copy = self.local.cwd / 'probe.exe'
-        copy.write_bytes(rust.read_bytes())
+        copy.write_bytes(raw_binary(rust).read_bytes())
         ops = [
             dict(type='get_available_models'),
             dict(type='prompt', message='NOT SENT'),
