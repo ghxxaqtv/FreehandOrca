@@ -12,7 +12,10 @@ import tempfile
 
 from . import VERSION
 
-DEFAULT = (Path(os.environ.get('LOCALAPPDATA') or Path.home() / 'AppData/Local') / 'Programs/Freehand/resources/freehand/freehand.exe')
+DEFAULT = (
+    Path(os.environ.get('LOCALAPPDATA') or Path.home() / 'AppData/Local')
+    / 'Programs/Freehand/resources/freehand/freehand.exe'
+)
 SID = re.compile(r'[0-9]{8}-[0-9]{6}-[0-9a-f]{6}')
 SUPPORT = {1: 'jsonl-v1'}
 REQUIRED = ('--print', '--json', '--resume', '--model', '--effort')
@@ -172,10 +175,15 @@ def check_cli(exe, home):
     return ver
 
 
-def configure(home, path):
+def configure(home, path, *, require_native=False):
     # This is the only operation which changes a CLI pin. The path must be supplied explicitly.
     exe = cli_file(path)
     ver = check_cli(exe, home)
+    if require_native:
+        from . import native
+
+        if ver not in native.SUPPORTED or not native.runtime_path(exe):
+            raise Incompatible('NATIVE_RUNTIME_UNSUPPORTED', 'Unsupported Freehand version or runtime layout.')
     save_json(home / 'orca-bridge' / 'cli.json', {'executable': str(exe)})
     return {'selected': str(exe), 'version': ver}
 

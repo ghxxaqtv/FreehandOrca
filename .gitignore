@@ -22,3 +22,28 @@ auth.json
 /rust/target/
 
 /launcher/target/
+
+# Private data, local settings and unpublished artifacts
+*.bundle
+*.zip
+*.7z
+*.pfx
+*.p12
+*.key
+*.pem
+*.sqlite*
+*.db
+*.dmp
+*.exe
+*.dll
+config.json
+accounts.json
+approvals.json
+cli.json
+session.json
+transcript.json
+mcp.json
+/versions/
+/active.json
+/orca-bridge/
+/sessions/

@@ -18,7 +18,7 @@
 
 默认不调用模型，不写入配置。`--check-orca` 会额外询问正在运行的本机 Orca 的 Pi 模型目录；若 Pi 的命令已改回原版，探测的也是原版。它检查的是**当前安装的入口**，而非证明新候选 EXE 已被 Orca 启用。当前支持本机默认 Windows Orca 安装目录，未检测到时报告 `ORCA_VERSION_UNKNOWN`。版本检查失败或选项缺失返回非零。`--doctor` 不能证明完成了一轮模型调用。
 
-- `CLI_MISSING` / `CLI_CONFIG`：运行 `--locate`，手动核实来源，确认后才执行 `FreehandOrca.exe --set-freehand '%LOCALAPPDATA%\Programs\Freehand\resources\freehand\freehand.exe'`。只接受明确、绝对的本机 CLI 路径。路径记录在 `orca-bridge/cli.json`，不会搜索项目或 PATH 里的同名文件。候选不会自动执行。`--set-freehand` 会启动指定的程序，请勿选择不可信文件。
+- `CLI_MISSING` / `CLI_CONFIG`：运行 `--locate`，手动核实来源，确认后才执行 `FreehandOrca.exe --set-freehand "$env:LOCALAPPDATA\Programs\Freehand\resources\freehand\freehand.exe"`。只接受明确、绝对的本机 CLI 路径。路径记录在 `orca-bridge/cli.json`，不会搜索项目或 PATH 里的同名文件。候选不会自动执行。`--set-freehand` 会启动指定的程序，请勿选择不可信文件。
 - `MODEL_CONFIG`：请在 Freehand 内选择模型。`CLI_FLAGS` / `VERSION_UNKNOWN`：检查官方参数和版本；不要将不兼容程序强行加入缓存。
 - `PI_ENTRY_CHANGED` / `ORCA_DISCOVERY_FAILED`：检查 Orca 是否运行、主机选择是否正确、Pi 的命令和 Chat 模式是否保持不变。不会自动改写 Orca 设置。
 - `UNSUPPORTED_SCHEMA` / `MISSING_HEADER` / `SESSION_IDENTITY`：暂停操作并检查 Freehand 版本，补充脱敏的协议样本和回归测试后再升级。不要直接重发任务。

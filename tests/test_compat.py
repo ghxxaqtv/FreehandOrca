@@ -71,6 +71,20 @@ class Compatibility(unittest.TestCase):
             self.assertIn(str(self.exe), compat.locate(self.home)['candidates'])
         self.assertEqual(self.calls.call_count, 2)
 
+    def test_native_cli_rejects_wrong_layout_without_changing_pin(self):
+        compat.configure(self.home, self.exe)
+        other = self.home / 'another' / 'freehand.exe'
+        other.parent.mkdir()
+        other.touch()
+        with self.assertRaisesRegex(compat.Incompatible, 'NATIVE_RUNTIME_UNSUPPORTED'):
+            compat.configure(self.home, other, require_native=True)
+        self.assertEqual(compat.selected(self.home), self.exe)
+        marker = other.parent / '_internal/freehand/runtime/agent.py'
+        marker.parent.mkdir(parents=True)
+        marker.touch()
+        compat.configure(self.home, other, require_native=True)
+        self.assertEqual(compat.selected(self.home), other)
+
     def test_missing_flag_does_not_replace_pin(self):
         self.flags = self.flags.replace('--resume', '--other')
         with self.assertRaisesRegex(compat.Incompatible, 'CLI_FLAGS'):

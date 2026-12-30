@@ -41,7 +41,16 @@ def tool(name, **args):
     return msg
 
 
-@unittest.skipUnless(compat.DEFAULT.is_file(), 'requires installed Freehand 0.2.1')
+# Opt in to a custom installation for disposable test homes only; never read real sessions.
+TEST_CLI = Path(os.environ.get('BRIDGE_TEST_FREEHAND') or compat.DEFAULT)
+
+
+def pin_test_cli(home):
+    exe = compat.cli_file(TEST_CLI)
+    compat.save_json(home / 'orca-bridge/cli.json', {'executable': str(exe)})
+
+
+@unittest.skipUnless(TEST_CLI.is_file(), 'requires installed Freehand 0.2.1')
 class HostedTest(unittest.TestCase):
     def setUp(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -49,6 +58,7 @@ class HostedTest(unittest.TestCase):
         self.cwd.mkdir()
         self.home = root / 'home'
         self.home.mkdir()
+        pin_test_cli(self.home)
         self.requests = []
         self.respond = lambda _: completion('LOCAL_OK')
         owner = self

@@ -550,6 +550,7 @@ async fn main() -> Result<ExitCode> {
                 | "--revoke"
                 | "--diagnostics"
                 | "--locate"
+                | "--set-freehand"
         )
     ) {
         return Ok(if worker::manage(&home, &args[1..]).await? {

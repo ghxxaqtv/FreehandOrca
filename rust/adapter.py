@@ -101,7 +101,7 @@ def manage():
     modes = parser.add_mutually_exclusive_group(required=True)
     for flag in ('doctor', 'orca-trust', 'approvals', 'diagnostics', 'locate'):
         modes.add_argument('--' + flag, action='store_true')
-    for flag in ('approve-extension', 'approve-mcp', 'revoke', 'check-project'):
+    for flag in ('approve-extension', 'approve-mcp', 'revoke', 'check-project', 'set-freehand'):
         modes.add_argument('--' + flag, type=Path)
     parser.add_argument('--server')
     parser.add_argument('--json', action='store_true')
@@ -124,6 +124,8 @@ def manage():
         return diagnostics.recent(HOME)
     if args.locate:
         return compat.locate(HOME)
+    if args.set_freehand is not None:
+        return compat.configure(HOME, args.set_freehand, require_native=True)
     return integrations.approve(HOME, args)
 
 

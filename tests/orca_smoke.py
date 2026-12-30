@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from fhbridge.integrations import BUILTIN
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_host import completion, tool
+from test_host import completion, pin_test_cli, tool
 
 
 def account_calls(call, models, root, requests, resume):
@@ -78,6 +78,7 @@ def main(exe, *, accounts=False):
     print('Temporary host', root, flush=True)
     for p in ('work', 'home', 'app', 'local', 'fh', 'bin', 'profile'):
         (root / p).mkdir()
+    pin_test_cli(root / 'fh')
     shutil.copy2(exe, root / 'bin/pi.exe')
     if (exe.parent / 'active.json').is_file():
         shutil.copy2(exe.parent / 'active.json', root / 'bin/active.json')

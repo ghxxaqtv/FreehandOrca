@@ -1,10 +1,14 @@
-# Rust 试验版 · 2.0.0-alpha.3
+# Rust 试验版 · 2.0.0-alpha.4
 
 > **多账号派单**：[独立登录、按模型选择账号和历史会话位置](accounts.md)。`desktop` 跟随桌面登录；命名账号独立绑定。
 
-`rust-rewrite` 从 `v1.5.0` 分出，保留原 Python 实现和发行工具。直接构建不会改正式安装。已使用[固定入口](launcher.md)时，无需更改 Pi 配置，首次需通过 `install` 注册完整发行目录，注册后才可用 `use v2.0.0-alpha.3` 切换。 这是 Windows x64 多文件试验包，不能单独分发 EXE。不要用 v1 的单文件部署器安装它。
+`rust-rewrite` 从 `v1.5.0` 分出，保留原 Python 实现和发行工具。直接构建不会改正式安装。已使用[固定入口](launcher.md)时，无需更改 Pi 配置，首次需通过 `install` 注册完整发行目录，注册后才可用 `use v2.0.0-alpha.4` 切换。 这是 Windows x64 多文件试验包，不能单独分发 EXE。不要用 v1 的单文件部署器安装它。
 
-## 任务进度与工具描述（alpha.3）
+## 自定义安装位置（alpha.4）
+
+默认检查 `%LOCALAPPDATA%\Programs\Freehand\resources\freehand\freehand.exe`。`--locate` 只列候选。自定义位置用 `& $exe --set-freehand $cli --json` 固定已核实的官方 CLI 绝对路径（不是桌面 EXE）；会启动该文件检查版本和命令行参数，验证原生布局后才写入当前 Freehand 主目录的 `orca-bridge/cli.json`。仅改变该目录内桥接器的选择，不修改 Freehand 安装文件。测试非默认安装时另设 `$env:BRIDGE_TEST_FREEHAND = $cli`，用于临时测试目录。
+
+## 任务进度与工具描述（alpha.3 起）
 
 - 桥接聊天默认使用 Freehand 0.2.1 原生的 `progress_updates`，包括首个工具前的简短说明、重要发现或阻塞时的汇报，以及长时间沉默时的提醒。只在本轮工作进程中生效，不写入全局设置、会话配置或 `prompt.md`。会话显式设为 `false` 时尊重关闭；未设置时使用主配置中的偏好，缺省为开。重启到新版本的 RPC 后，未设置该选项的旧会话也可生效。
 - 连续 5 个无可见文字的模型回复，或至少 1 个无文字回复且计时达到 60 秒，才会在下一次正常模型请求中附上提醒。连续沉默最多提示 3 次，收到公开文字后重新计数。它不是定时器，不会在长命令还没结束时凭空生成汇报，也不保证模型每分钟发言；提示和回复本身仍会使用少量 token。
@@ -14,8 +18,8 @@
 ## 本机试用
 
 ```powershell
-cd .\FreehandOrca
-$exe = (Resolve-Path .\dist\v2.0.0-alpha.3\FreehandOrca.exe).Path
+# 从仓库根目录执行
+$exe = (Resolve-Path .\dist\v2.0.0-alpha.4\FreehandOrca.exe).Path
 & $exe --version
 & $exe --doctor --json
 & $exe --orca-trust --json
@@ -31,11 +35,11 @@ $exe = (Resolve-Path .\dist\v2.0.0-alpha.3\FreehandOrca.exe).Path
 - `rust/src/main.rs`：Pi RPC、模型发现、异步消息循环和队列；`journal.rs`：兼容 v1 的 JSONL、前序 ID 校验、目录与会话锁、用量；`events.rs`：流式回复、附件校验、工具状态和取消报告；`worker.rs`：本机进程、分叉与管道。模型发现、版本查询和读取本地聊天记录不启动 Python。
 - `rust/adapter.py` 是每轮独立的 Python 适配器。Rust 只从主程序旁的 `FreehandRuntime` 启动它，不从工作目录和系统 PATH 搜索。IPC v1 在预检通过后才传递用户消息，不回灌整份 Pi 历史。原生 Freehand 0.2.1 负责实际推理和工具；`fhbridge` 的信任、同仓分叉校验、受管编辑回滚、扩展与 MCP 授权在两个版本间复用。Node.js 和 Pi 扩展加载器只有扩展需要；不运行 Pi 模型循环。
 - 插话用当前 Python 工作者即时复核授权；读到 `delivered` 后才记为送达。未发送的消息或运行时明确交回的待处理消息可转入下一轮；未知投递状态不会自动重发。模型结果之后只接收扩展的 `notify` 和 `setStatus` 通知，不接受第二份结果。取消不会强行还原 shell、外部工具或有冲突的改动。
-- 当前只支持已验证的 Freehand 原生布局。版本不兼容时拒绝提交，不切换到功能较少的 CLI。已有 `--doctor`、`--orca-trust`、`--check-project`、审批和诊断接口；不提供 `--deploy-to`、`--rollback-at`、`--status-at` 或 `--set-freehand`。`--doctor` 中 `bridge` 是 Rust 版本，`adapter` 是复用库的版本。仍借用 Orca 的 Pi Chat 身份。
+- 当前只支持已验证的 Freehand 原生布局。版本不兼容时拒绝提交，不切换到功能较少的 CLI。已有 `--doctor`、`--orca-trust`、`--check-project`、审批和诊断接口；不提供 `--deploy-to`、`--rollback-at`、`--status-at`。`--doctor` 中 `bridge` 是 Rust 版本，`adapter` 是复用库的版本。仍借用 Orca 的 Pi Chat 身份。
 
 ## 构建与验收
 
-开发机：Windows x64、Python 3.12、Cargo、Rust stable、对应的 Windows 链接工具。`rust/Cargo.lock` 锁定 Rust 依赖。PyInstaller 仅用于打包 Python 运行时，使用者无需独立安装 Python。本机使用 `x86_64-pc-windows-gnu`，GNU 的 `dlltool.exe` 与 `as.exe` 需位于同一目录，可用 `RUSTFLAGS=-C dlltool=<toolchain>/dlltool.exe` 指定。现有本机 Git Bash 可先 `source build/rust-env/env.sh` 载入项目内工具链；此目录仅在本机存在，不随 Git 分发。没有更改系统 PATH。
+开发机：Windows x64、Python 3.12、Cargo、Rust stable、对应的 Windows 链接工具。`rust/Cargo.lock` 锁定 Rust 依赖。PyInstaller 仅用于打包 Python 运行时，使用者无需独立安装 Python。本机使用 `x86_64-pc-windows-gnu`，GNU 的 `dlltool.exe` 与 `as.exe` 需位于同一目录，可用 `RUSTFLAGS=-C dlltool=<toolchain>/dlltool.exe` 指定。也可使用 MSVC 工具链与相应的 Windows SDK。
 
 ```powershell
 python -m venv .venv

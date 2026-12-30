@@ -114,7 +114,9 @@ class TwoWay(unittest.TestCase):
         self.assertNotIn('CLEAR_ME', str(self.local.requests))
 
     def test_read_only_discovery_has_no_python_dependency(self):
-        tmp = self.local.home
+        # Probe with just model metadata; do not rely on the integration fixture's CLI pin.
+        tmp = self.local.home / 'discovery-only'
+        tmp.mkdir()
         (tmp / 'config.json').write_text(json.dumps({'model': 'unused'}))
         copy = self.local.cwd / 'probe.exe'
         copy.write_bytes(raw_binary(rust).read_bytes())
@@ -124,7 +126,13 @@ class TwoWay(unittest.TestCase):
             dict(type='get_entries'),
         ]
         data = b'not-json\n' + b''.join(json.dumps(x).encode() + b'\n' for x in ops)
-        env = dict(self.local.env, PATH=os.environ['SystemRoot'], PYTHONHOME='missing', PYTHONPATH='missing')
+        env = dict(
+            self.local.env,
+            FREEHAND_HOME=str(tmp),
+            PATH=os.environ['SystemRoot'],
+            PYTHONHOME='missing',
+            PYTHONPATH='missing',
+        )
         result = subprocess.run(
             [copy, '--mode', 'rpc', '--no-session', '--no-tools'],
             input=data,

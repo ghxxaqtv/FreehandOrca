@@ -11,7 +11,9 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import migrate_launcher as bridge
+from test_host import pin_test_cli
 
 
 class Migrate(unittest.TestCase):
@@ -60,7 +62,7 @@ class Migrate(unittest.TestCase):
         with (
             patch.object(bridge, 'wait_idle'),
             patch.object(bridge, 'idle', return_value=False),
-            patch.object(bridge, 'preflight', return_value='v2.0.0-alpha.1'),
+            patch.object(bridge, 'preflight', return_value='v2.0.0-alpha.4'),
         ):
             with self.assertRaisesRegex(RuntimeError, 'task started'):
                 bridge.migrate(package, self.dest, None, 90)
@@ -72,6 +74,8 @@ class Migrate(unittest.TestCase):
         home = self.dest / 'test-home'
         home.mkdir()
         (home / 'config.json').write_text('{"model":"offline"}')
+        pin_test_cli(home)
+        self.enterContext(patch.dict(bridge.os.environ, FREEHAND_HOME=str(home)))
         with subprocess.Popen(
             [self.installed, '--mode', 'rpc', '--no-session'],
             stdin=subprocess.PIPE,
@@ -100,7 +104,7 @@ class Migrate(unittest.TestCase):
                 patch.object(bridge, 'checked', local),
             ):
                 bridge.migrate(package, self.dest, None, 90)
-            self.assertEqual(checked(self.installed, 'versions')['active'], 'v2.0.0-alpha.1')
+            self.assertEqual(checked(self.installed, 'versions')['active'], 'v2.0.0-alpha.4')
             self.assertEqual(bridge.sha(self.legacy / (self.sha + '.bin')), self.sha)
             self.assertEqual(checked(self.installed, 'rollback')['active'], bridge.STABLE)
             self.assertEqual(sid, ask())

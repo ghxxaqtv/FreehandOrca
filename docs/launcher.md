@@ -18,7 +18,7 @@ $fh = "$env:LOCALAPPDATA\Programs\FreehandOrca\FreehandOrca.exe"
 ```powershell
 & $fh rollback                 # 回到上次激活的版本
 & $fh use v1.5.0               # 或直接指定 Python 稳定版
-& $fh use v2.0.0-alpha.1       # 再次使用 Rust 试验版
+& $fh use v2.0.0-alpha.4       # 再次使用 Rust 试验版
 ```
 
 ## 本地安装和激活
@@ -26,7 +26,7 @@ $fh = "$env:LOCALAPPDATA\Programs\FreehandOrca\FreehandOrca.exe"
 仅安装自己构建或已核实来源的 Windows x64 发行目录。`release.json` 是文件完整性清单，不是发布者签名；**导入和验证都会运行包里的程序**。不能拿单个 Rust EXE 或任意源码目录当作发行包。旧的 v1 单文件 `--deploy-to` 等命令不要用在固定入口上。
 
 ```powershell
-$package = (Resolve-Path .\dist\v2.0.0-alpha.1).Path
+$package = (Resolve-Path .\dist\v2.0.0-alpha.4).Path
 & $fh install $package         # 校验并注册，不改变当前版
 & $fh deploy $package          # 一步安装并激活
 & $fh verify v1.5.0
@@ -49,7 +49,7 @@ $package = (Resolve-Path .\dist\v2.0.0-alpha.1).Path
 需 Windows x64、Rust 工具链和 Python 3.12。用 `build_rust.py` 生成的目录含新的多文件 `release.json`；早期不含清单的单独 ZIP 不能直接 `deploy`。`build_launcher.py` 使用已有的两个发布目录构建可移动的管理包，本身不安装或改 Orca 设置。可在独立目录运行管理包，也能将 Orca 的 Pi 命令指向管理包入口。
 
 ```powershell
-python -I -B build_launcher.py dist\managed-v1 --stable dist\v1.5.0 --candidate dist\v2.0.0-alpha.1
+python -I -B build_launcher.py dist\managed-v1 --stable dist\v1.5.0 --candidate dist\v2.0.0-alpha.4
 python -I -B tests\manager_windows.py dist\managed-v1
 python -I -B tests\migration_windows.py dist\managed-v1
 python -I -B tests\orca_smoke.py dist\managed-v1\FreehandOrca.exe
