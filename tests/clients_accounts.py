@@ -131,6 +131,10 @@ class Accounts(unittest.TestCase):
             one.ask('prompt', message='WONT_FALL_BACK', ok=False)
         self.assertEqual(before, (self.home / 'config.json').read_bytes())
         self.assertEqual(len(self.lab.requests), 2)
+        for req in self.lab.requests:
+            self.assertEqual(req['instructions'].count('## Progress updates'), 1)
+            bash = next(x for x in req['tools'] if x['name'] == 'bash')
+            self.assertIn('description', bash['parameters']['required'])
         self.lab.respond = response
         self.account('use', 'desktop')
         self.account('remove', '测试乙')

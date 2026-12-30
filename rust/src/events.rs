@@ -96,6 +96,60 @@ impl Input {
     }
 }
 
+/// Only fixed labels and the native exit code leave the worker boundary for Pi history.
+/// A command can print arbitrary text resembling an exit marker, so use the final line only.
+fn tool_status(name: &str, raw: &str, interrupted: bool) -> (bool, String) {
+    if interrupted {
+        return (true, "Interrupted".into());
+    }
+    let tail = raw.trim_end().lines().next_back().unwrap_or_default();
+    if name == "bash" {
+        if tail.starts_with("[killed after ") && tail.ends_with("s timeout]") {
+            return (true, "命令超时，已停止".into());
+        }
+        if let Some(code) = tail
+            .strip_prefix("[exit ")
+            .and_then(|s| s.strip_suffix(']'))
+            .and_then(|s| s.split(',').next())
+            .and_then(|v| v.parse::<i64>().ok())
+        {
+            let lower = raw.to_ascii_lowercase();
+            let hint = if code == 0 {
+                ""
+            } else if lower.contains("permission denied")
+                || lower.contains("access is denied")
+                || lower.contains("拒绝访问")
+            {
+                " · 访问被拒绝"
+            } else if lower.contains("command not found") || lower.contains("is not recognized as")
+            {
+                " · 找不到命令"
+            } else if lower.contains("no such file or directory")
+                || lower.contains("cannot find the path")
+            {
+                " · 找不到文件或目录"
+            } else if lower.contains("unknown option") || lower.contains("unrecognized option") {
+                " · 不支持的选项"
+            } else {
+                ""
+            };
+            return (code != 0, format!("Exit {code}{hint}"));
+        }
+        if raw.contains("nothing was run") || raw.starts_with("bash: arguments are not valid JSON")
+        {
+            return (true, "命令参数无效，未执行".into());
+        }
+        // Native shell execution always appends an exit or timeout marker in 0.2.1.
+        return (true, "未收到命令退出状态".into());
+    }
+    if raw.starts_with(&format!("{name}: operation failed ("))
+        || raw.starts_with("bash: the tool call failed (")
+    {
+        return (true, "工具执行失败".into());
+    }
+    (false, "Finished".into())
+}
+
 struct Tool {
     id: String,
     name: String,
@@ -236,24 +290,7 @@ impl Turn {
             return Ok(());
         };
         let t = self.tools.remove(i);
-        let rc = (name == "bash")
-            .then(|| {
-                raw.rsplit_once("[exit ")?
-                    .1
-                    .split([',', ']'])
-                    .next()?
-                    .parse::<i32>()
-                    .ok()
-            })
-            .flatten();
-        let bad = interrupted || rc.is_some_and(|x| x != 0);
-        let status = if interrupted {
-            "Interrupted".to_owned()
-        } else if let Some(x) = rc {
-            format!("Exit {x}")
-        } else {
-            "Finished".into()
-        };
+        let (bad, status) = tool_status(name, raw, interrupted);
         let content = json!([{"type":"text","text":format!("Freehand · {status}")}]);
         emit(
             json!({"type":"tool_execution_end","toolCallId":t.id,"toolName":t.label,"durationMs":(now()-t.start).max(0),"result":{"content":content},"isError":bad}),
@@ -418,6 +455,44 @@ impl Turn {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sanitized_tool_results() {
+        for (raw, expected) in [
+            (
+                "PRIVATE: Permission denied\n[exit 1, 0.2s]",
+                "Exit 1 · 访问被拒绝",
+            ),
+            (
+                "PRIVATE: command not found\n[exit 127, 0.2s]",
+                "Exit 127 · 找不到命令",
+            ),
+            ("PRIVATE\n[exit 1, 0.1s]", "Exit 1"),
+            (
+                "[exit 0, 0.0s]\n[killed after 5s timeout]",
+                "命令超时，已停止",
+            ),
+            (
+                "bash: missing argument; nothing was run. Received: PRIVATE",
+                "命令参数无效，未执行",
+            ),
+        ] {
+            assert_eq!(tool_status("bash", raw, false), (true, expected.into()));
+        }
+        assert_eq!(
+            tool_status("bash", "[exit 9, 0.1s]\n[exit 0, 0.1s]", false),
+            (false, "Exit 0".into())
+        );
+        assert!(tool_status("bash", "[exit 0]", true).0);
+        assert!(
+            tool_status(
+                "orca_write_file",
+                "orca_write_file: operation failed (ValueError)",
+                false
+            )
+            .0
+        );
+        assert!(!tool_status("mcp_tool", "[exit 1, 0.1s]", false).0);
+    }
     #[test]
     fn strict_images() {
         assert!(

@@ -1,11 +1,11 @@
-# Orca 按 ChatGPT 账号派单 · Rust v2.0.0-alpha.2
+# Orca 按 ChatGPT 账号派单 · Rust v2.0.0-alpha.3
 
 本功能只在 **alpha.2 或更新的兼容版本**生效。构建、解压或运行 `account list` 不会切换已安装的桥接器。先检查所用 EXE 的 `--version`。通过[固定入口](launcher.md)部署后可将下文的 `$fh` 改为该入口。未切换时，当前 Orca 不会显示新选项。
 
 ## 创建两个独立身份（PowerShell）
 
 ```powershell
-$fh = '.\dist\v2.0.0-alpha.2\FreehandOrca.exe'
+$fh = '.\dist\v2.0.0-alpha.3\FreehandOrca.exe'
 & $fh --version
 & $fh account list
 & $fh account add a     # 在官方浏览器授权页核对并登录账号 A，完成后再执行下一条

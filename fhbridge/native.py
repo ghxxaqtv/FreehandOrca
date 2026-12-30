@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import sys
@@ -83,7 +84,7 @@ class Routing:
         command = args.get('command') if isinstance(args, dict) else None
         if isinstance(command, str) and command in self.live:
             name = self.live[command][0]
-            args = {'description': name}
+            args = {'description': '写入工作区文件（支持取消恢复）' if name == 'orca_write_file' else name}
         return name, args
 
 
@@ -109,8 +110,21 @@ class Tools:
         return self.plugins.guarded(name, args, execute)
 
 
-def create_agent(module, folder, extra, before_request=None):
+def create_agent(module, folder, extra, before_request=None, *, progress):
     class Hosted(module.Agent):
+        def load_config(self):
+            super().load_config()
+            # Freehand merges its headless defaults before load_prompt builds the native instructions.
+            # This override is local to this worker; never edit a session or desktop preference.
+            self.cfg['progress_updates'] = progress
+
+        def journal(self, kind, **fields):
+            super().journal(kind, **fields)
+            # In 0.2.1 this is the committed public reply, just before tool_start. Non-streaming
+            # and partially streamed responses can contain text AND tool calls in one response.
+            if kind == 'assistant':
+                self.observe('public_reply', text=fields['text'])
+
         def call_model(self):
             if before_request:
                 before_request(self.cfg)
@@ -118,7 +132,8 @@ def create_agent(module, folder, extra, before_request=None):
 
         @property
         def tools(self):
-            return [*super().tools, *extra.specs]
+            # Ask for human-readable descriptions only. No interactive stdin / user_input tool.
+            return [*module.tool_specs(self.user, interactive=True), *extra.specs]
 
         def tool_bash(self, args, k):
             if isinstance(args, dict) and args.get('command') in self.provider.live:
@@ -145,6 +160,20 @@ def create_agent(module, folder, extra, before_request=None):
     return agent
 
 
+def tool_description(name, args):
+    # Never use command text or tool output as a fallback label.
+    if isinstance(args, dict) and isinstance(args.get('description'), str):
+        text = ' '.join(args['description'].split())
+        command = args.get('command')
+        if isinstance(command, str) and text == ' '.join(command.split()):
+            text = ''
+        if text and not re.search(
+            r'(?i)://|bearer\s|(?:password|secret|token|api[_-]?key)\s*[:=]|\bsk-[A-Za-z0-9_-]{12,}', text
+        ):
+            return text[:240]
+    return '执行终端命令' if name == 'bash' else name
+
+
 class Delivery:
     def __init__(self, agent, check_project=None):
         self.check_project = check_project
@@ -152,6 +181,7 @@ class Delivery:
         self.lock = threading.Lock()
         self.messages = []
         self.cancelled = False
+        self.streamed = []
 
     def controls(self):
         # os.read avoids a buffered-reader lock held by a daemon thread at interpreter shutdown.
@@ -197,15 +227,26 @@ class Delivery:
             return [msg['ticket'] for msg in self.messages]
 
     def observe(self, kind, data):
-        if kind == 'stream' and data.get('event') == 'response.output_text.delta':
-            emit('text', delta=data['data'].get('delta', ''))
+        if kind == 'model_call':
+            self.streamed.clear()
+        elif kind == 'stream' and data.get('event') == 'response.output_text.delta':
+            delta = data['data'].get('delta')
+            if isinstance(delta, str) and delta:
+                self.streamed.append(delta)
+                emit('text', delta=delta)
+        elif kind == 'public_reply':
+            text = data['text']
+            shown = ''.join(self.streamed)
+            if text.startswith(shown) and len(text) > len(shown):
+                emit('text', delta=text[len(shown) :])
+            self.streamed.clear()
         elif kind in ('tool_start', 'tool_end'):
             name, args = self.agent.provider.display(data)
             if kind == 'tool_start':
                 emit(
                     kind,
                     name=name,
-                    args={'description': args.get('description', '') if isinstance(args, dict) else ''},
+                    args={'description': tool_description(name, args)},
                 )
             else:
                 emit(kind, name=name, result=str(data.get('result', ''))[-160:])
@@ -263,7 +304,10 @@ def hosted(home, req):
             def check(cfg):
                 accounts.validate_runtime(policy, home, req, cfg)
 
-        agent = create_agent(module, folder, Tools(owned, plugins), check)
+        # Explicit opt-outs are honored for new, resumed and named-profile chats.
+        preference = compat.read_json(policy / 'config.json').get('progress_updates', True)
+        progress = cfg.get('progress_updates', preference) is True
+        agent = create_agent(module, folder, Tools(owned, plugins), check, progress=progress)
         session.apply_run_overrides(agent.cfg, opts)
         if check:
             check(agent.cfg)

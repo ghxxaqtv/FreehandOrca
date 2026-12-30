@@ -61,9 +61,10 @@ class HostedTest(unittest.TestCase):
                 body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
                 owner.requests.append(body)
                 reply = owner.respond(body)
-                raw = json.dumps(reply).encode()
+                stream = isinstance(reply, bytes)
+                raw = reply if stream else json.dumps(reply).encode()
                 self.send_response(200)
-                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Type', 'text/event-stream' if stream else 'application/json')
                 self.send_header('Content-Length', str(len(raw)))
                 self.end_headers()
                 try:
@@ -123,6 +124,151 @@ class HostedTest(unittest.TestCase):
         while not out or out[-1]['type'] != 'agent_settled':
             out.append(c.next())
         return out
+
+    def test_chat_progress_and_silence_reminders(self):
+        # Five successive function-only responses must trigger the native reminder, not a
+        # separate model request or a bridge-generated assistant entry.
+        def respond(_):
+            n = len(self.requests)
+            if n == 8:
+                return completion('最终答复')
+            answer = tool('orca_write_file', path='fixture.txt', content=f'fixture {n}')
+            answer['choices'][0]['message']['tool_calls'][0]['id'] = f'call_{n}'
+            answer['choices'][0]['message']['content'] = {1: '我先准备测试数据。', 7: '已核对前五项。'}.get(
+                n, ''
+            )
+            return answer
+
+        self.respond = respond
+        with self.start('--append-system-prompt', 'KEEP_ORCA_PROMPT') as c:
+            path = c.ask('get_state')['sessionFile']
+            result = c.prompt('verify')
+        self.assertEqual(len(self.requests), 8)
+        initial = self.requests[0]
+        instructions = initial['messages'][0]['content']
+        self.assertEqual(instructions.count('## Progress updates'), 1)
+        self.assertIn('KEEP_ORCA_PROMPT', instructions)
+        specs = {x['function']['name']: x['function'] for x in initial['tools']}
+        self.assertNotIn('request_user_input', specs)
+        self.assertIn('description', specs['bash']['parameters']['required'])
+        self.assertIn(
+            "person's language", specs['bash']['parameters']['properties']['description']['description']
+        )
+        needle = "The user hasn't heard from you in a while"
+        self.assertFalse(any(needle in str(r) for r in self.requests[:6]))
+        self.assertIn(needle, str(self.requests[6]))
+        self.assertNotIn(needle, str(result))
+        self.assertEqual(
+            [
+                p['text']
+                for m in result[-2]['messages']
+                if m['role'] == 'assistant'
+                for p in m['content']
+                if p['type'] == 'text'
+            ],
+            ['我先准备测试数据。', '已核对前五项。', '最终答复'],
+        )
+        self.assertEqual(
+            [m['stopReason'] for m in result[-2]['messages'] if m['role'] == 'assistant'],
+            ['toolUse'] * 7 + ['stop'],
+        )
+        folder = next((self.home / 'sessions').iterdir())
+        self.assertNotIn('progress_updates', compat.read_json(folder / 'config.json'))
+        self.assertNotIn('## Progress updates', (folder / 'prompt.md').read_text(encoding='utf8'))
+        self.assertNotIn('progress_updates', compat.read_json(self.home / 'config.json'))
+        self.respond = lambda _: completion('续聊正常')
+        with self.start('--session', path) as c:
+            self.assertIn('续聊正常', str(c.prompt('next')[-2]))
+        self.assertEqual(self.requests[-1]['messages'][0]['content'].count('## Progress updates'), 1)
+        self.assertNotIn('KEEP_ORCA_PROMPT', self.requests[-1]['messages'][0]['content'])
+
+    def test_progress_explicit_opt_out(self):
+        self.cfg.update(progress_updates=False)
+        with self.start() as c:
+            path = c.ask('get_state')['sessionFile']
+            c.prompt('first')
+        del self.cfg['progress_updates']
+        with self.start('--session', path) as c:
+            c.prompt('again')
+        for req in self.requests:
+            self.assertNotIn('## Progress updates', str(req['messages']))
+
+    def test_responses_streamed_and_partial_progress(self):
+        self.cfg.update(provider='openai-responses', stream=True, stream_max_retries=0)
+
+        def respond(_):
+            i = len(self.requests)
+            text = ['第一步。', '第二步。', '完成。'][i - 1]
+            chunk = text[:2] if i == 2 else text
+            events = [
+                dict(type='response.reasoning_summary_text.delta', delta='INTERNAL_SENTINEL'),
+                dict(type='response.output_text.delta', delta=chunk),
+            ]
+            msg = dict(
+                type='message',
+                role='assistant',
+                id=f'msg_{i}',
+                phase='commentary' if i < 3 else 'final_answer',
+                content=[dict(type='output_text', text=text)],
+            )
+            events.append(dict(type='response.output_item.done', output_index=0, item=msg))
+            if i < 3:
+                call = dict(
+                    type='function_call',
+                    name='bash',
+                    id=f'fc_{i}',
+                    call_id=f'call_{i}',
+                    arguments=json.dumps(
+                        dict(command='echo PRIVATE_TOOL_OUTPUT; exit 1', timeout_s=5, description='运行受控测试')
+                    ),
+                )
+                events.append(dict(type='response.output_item.done', output_index=1, item=call))
+            events.append(
+                dict(
+                    type='response.completed',
+                    response=dict(
+                        id=f'resp_{i}',
+                        model='test-local',
+                        status='completed',
+                        usage={'input_tokens': 10, 'output_tokens': 2},
+                    ),
+                )
+            )
+            return ''.join('data: ' + json.dumps(e) + '\n\n' for e in events).encode()
+
+        self.respond = respond
+        with self.start() as c:
+            results = c.prompt('go')
+            history = c.ask('get_messages')['messages']
+        self.assertEqual(len(self.requests), 3)
+        self.assertIn('## Progress updates', self.requests[0]['instructions'])
+        self.assertIn(
+            'description',
+            next(x for x in self.requests[0]['tools'] if x['name'] == 'bash')['parameters']['required'],
+        )
+        starts = [e for e in results if e['type'] == 'tool_execution_start']
+        ends = [e for e in results if e['type'] == 'tool_execution_end']
+        self.assertEqual([e['args'] for e in starts], [{'description': '运行受控测试'}] * 2)
+        self.assertEqual(len(ends), 2)
+        self.assertTrue(all(e['isError'] and 'Exit 1' in str(e['result']) for e in ends))
+        self.assertNotIn('PRIVATE_TOOL_OUTPUT', str(results))
+        self.assertNotIn('INTERNAL_SENTINEL', str(results))
+        self.assertEqual(
+            ''.join(
+                e['assistantMessageEvent'].get('delta', '') for e in results if e['type'] == 'message_update'
+            ),
+            '第一步。第二步。完成。',
+        )
+        self.assertEqual(
+            [
+                p['text']
+                for m in history
+                if m['role'] == 'assistant'
+                for p in m['content']
+                if p['type'] == 'text'
+            ],
+            ['第一步。', '第二步。', '完成。'],
+        )
 
     def test_prompt_image_and_resume(self):
         prompt = self.home / 'instructions.md'

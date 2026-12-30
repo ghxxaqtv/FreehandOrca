@@ -115,6 +115,7 @@ def main(exe, *, accounts=False):
     requests = []
     arrived = threading.Event()
     resume = threading.Event()
+    interim, finish = threading.Event(), threading.Event()
 
     class Provider(BaseHTTPRequestHandler):
         def log_message(self, *a):
@@ -143,7 +144,18 @@ def main(exe, *, accounts=False):
                 arrived.set()
                 resume.wait(14)
                 reply = tool('orca_write_file', path='bridge-fixture.txt', content='test')
+                reply['choices'][0]['message']['content'] = '我先准备测试文件。'
+            elif len(requests) == 2:
+                reply = tool(
+                    'bash',
+                    command='echo HIDDEN_COMMAND_SENTINEL; exit 1',
+                    timeout_s=5,
+                    description='检查测试文件状态',
+                )
+                reply['choices'][0]['message']['content'] = '测试文件已准备好，正在核对状态。'
             else:
+                interim.set()
+                finish.wait(25)
                 reply = completion('ORCA_LOCAL_SUCCESS')
             raw = json.dumps(reply).encode()
             self.send_response(200)
@@ -234,6 +246,30 @@ def main(exe, *, accounts=False):
             raise ValueError(str(call('agent', 'read', agent))[:1600])
         sent = call('agent', 'send', agent, 'STEER_SENTINEL', '--now')
         resume.set()
+        assert interim.wait(14), 'Model did not reach the hold before its final answer'
+        try:
+            for _ in range(22):
+                current = call('agent', 'read', agent)
+                events = str(current['entries'])
+                if '正在核对状态' in events and any(x.get('state') == 'failed' for x in current['entries']):
+                    break
+                time.sleep(0.2)
+            print('While model held:', current.get('state'), str(current['entries'])[:2500], flush=True)
+            assert 'ORCA_LOCAL_SUCCESS' not in events and 'HIDDEN_COMMAND_SENTINEL' not in events
+            assert '我先准备测试文件。' in events and '测试文件已准备好，正在核对状态。' in events
+            assert current['state'] == 'working'
+            assert any(
+                x.get('name') == 'freehand_bash' and x.get('state') == 'failed' for x in current['entries']
+            )
+            # Orca's agent read only exposes tool name/state. Validate the full Pi entries separately.
+            history = next((root / 'fh/orca-bridge/sessions').glob('*.jsonl')).read_text(encoding='utf8')
+            assert '检查测试文件状态' in history and 'Exit 1' in history
+            assert 'HIDDEN_COMMAND_SENTINEL' not in history
+            assert '## Progress updates' in requests[0]['messages'][0]['content']
+            assert not finish.is_set() and len(requests) == 3
+            print('Live progress + tool description in Pi history: OK', flush=True)
+        finally:
+            finish.set()
         status = call('agent', 'wait', sent['receipt']['requestId'], '--timeout', '22')
         time.sleep(2)
         view = call('agent', 'read', agent)
@@ -247,8 +283,13 @@ def main(exe, *, accounts=False):
         )
         print('Entries:', [(x['kind'], str(x.get('text', ''))[:80]) for x in view['entries']], flush=True)
         assert status.get('outcome') == 'success' and 'ORCA_LOCAL_SUCCESS' in str(view['entries'])
+        assert [x['text'] for x in view['entries'] if x.get('role') == 'assistant'] == [
+            '我先准备测试文件。',
+            '测试文件已准备好，正在核对状态。',
+            'ORCA_LOCAL_SUCCESS',
+        ]
         assert (
-            len(requests) == 2 and 'STEER_SENTINEL' in str(requests[1]) and 'FIRST_SENTINEL' in str(requests[0])
+            len(requests) == 3 and 'STEER_SENTINEL' in str(requests[1]) and 'FIRST_SENTINEL' in str(requests[0])
         )
         assert 'ORCA_AUTOTRUST_SENTINEL' in str(requests[0]['messages'])
         assert not json.loads((root / 'fh/config.json').read_bytes()).get('projects')
@@ -258,6 +299,7 @@ def main(exe, *, accounts=False):
         assert (root / 'work/bridge-fixture.txt').read_text() == 'test'
         print('Real Orca + native Freehand + local model: OK', flush=True)
     finally:
+        finish.set()
         resume.set()
         server.shutdown()
         server.server_close()

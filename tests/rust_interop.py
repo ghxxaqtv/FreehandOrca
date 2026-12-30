@@ -63,6 +63,10 @@ class TwoWay(unittest.TestCase):
                 leaf = c.ask('get_entries')['leafId']
                 self.assertEqual(len(self.local.requests), i + 1)
                 body = str(self.local.requests[-1]['messages'])
+                if exe == rust:
+                    self.assertEqual(
+                        self.local.requests[-1]['messages'][0]['content'].count('## Progress updates'), 1
+                    )
                 for j in range(i + 1):
                     self.assertEqual(body.count(f'第{j + 1}轮'), 1)
         self.assertEqual(len(list((self.local.home / 'sessions').iterdir())), 1)

@@ -1,14 +1,21 @@
-# Rust 试验版 · 2.0.0-alpha.2
+# Rust 试验版 · 2.0.0-alpha.3
 
 > **多账号派单**：[独立登录、按模型选择账号和历史会话位置](accounts.md)。`desktop` 跟随桌面登录；命名账号独立绑定。
 
-`rust-rewrite` 从 `v1.5.0` 分出，保留原 Python 实现和发行工具。直接构建不会改正式安装。已使用[固定入口](launcher.md)时，无需更改 Pi 配置，首次需通过 `install` 注册完整发行目录，注册后才可用 `use v2.0.0-alpha.2` 切换。 这是 Windows x64 多文件试验包，不能单独分发 EXE。不要用 v1 的单文件部署器安装它。
+`rust-rewrite` 从 `v1.5.0` 分出，保留原 Python 实现和发行工具。直接构建不会改正式安装。已使用[固定入口](launcher.md)时，无需更改 Pi 配置，首次需通过 `install` 注册完整发行目录，注册后才可用 `use v2.0.0-alpha.3` 切换。 这是 Windows x64 多文件试验包，不能单独分发 EXE。不要用 v1 的单文件部署器安装它。
+
+## 任务进度与工具描述（alpha.3）
+
+- 桥接聊天默认使用 Freehand 0.2.1 原生的 `progress_updates`，包括首个工具前的简短说明、重要发现或阻塞时的汇报，以及长时间沉默时的提醒。只在本轮工作进程中生效，不写入全局设置、会话配置或 `prompt.md`。会话显式设为 `false` 时尊重关闭；未设置时使用主配置中的偏好，缺省为开。重启到新版本的 RPC 后，未设置该选项的旧会话也可生效。
+- 连续 5 个无可见文字的模型回复，或至少 1 个无文字回复且计时达到 60 秒，才会在下一次正常模型请求中附上提醒。连续沉默最多提示 3 次，收到公开文字后重新计数。它不是定时器，不会在长命令还没结束时凭空生成汇报，也不保证模型每分钟发言；提示和回复本身仍会使用少量 token。
+- 只引入原生工具的交互式 `description` 要求，保留无界面执行，不启用终端提问。桥接器按模型给出的简短说明展示 Bash 操作，未提供说明时使用通用标签。公开回复随工具调用一起返回时也会转发，已流出的文字不重复；不转发内部推理。命令结果只展示状态、退出码及可识别的固定类别（如权限、路径、超时），不回显完整命令和原始输出。`Exit 1` 不必然表示整个任务失败。
+- `tests/orca_smoke.py` 在放行最终答复前检查 `orca agent read` 已有两条进度、会话仍是 `working`、测试命令标为失败，再检查最终答复。该 CLI 的工具字段只含名称和状态，描述与退出码另在 Pi RPC 和会话记录中验证。测试只用隔离配置、本地模拟模型和测试目录。
 
 ## 本机试用
 
 ```powershell
 cd .\FreehandOrca
-$exe = (Resolve-Path .\dist\v2.0.0-alpha.2\FreehandOrca.exe).Path
+$exe = (Resolve-Path .\dist\v2.0.0-alpha.3\FreehandOrca.exe).Path
 & $exe --version
 & $exe --doctor --json
 & $exe --orca-trust --json
@@ -43,6 +50,7 @@ $env:BRIDGE_TEST_EXE = $exe
 python -I -B -m unittest discover -s tests -p test_host.py -v
 Remove-Item Env:BRIDGE_TEST_EXE
 python -I -B tests\orca_smoke.py $exe
+.\.venv\Scripts\python.exe -I -B tests\clients_accounts.py $exe --orca
 ```
 
 输出目录必须不存在。`rust_offline.py` 会在系统临时目录为测试单独构建模拟 IPC 进程，生产包没有替换工作进程的测试参数。`test_host.py` 依赖本地 Freehand 以及部分测试所用的 Git、Node 和 Pi 扩展加载器。可额外运行以下命令；第一条是 Python 参考实现回归，不要将它等同于 Rust 测试数量。
