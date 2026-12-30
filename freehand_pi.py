@@ -69,6 +69,10 @@ def stop_tree(p):
             pass
 
 
+def single_request(after, before):
+    return after.get('model_calls') == (before.get('model_calls') or 0) + 1
+
+
 def usage_diff(after, before):
     def diff(k):
         return max(0, (after.get(k) or 0) - (before.get(k) or 0))
@@ -76,8 +80,10 @@ def usage_diff(after, before):
     n, cached, written, out = (
         diff(k) for k in ('input_tokens', 'cached_tokens', 'cache_write_tokens', 'output_tokens')
     )
+    cached = min(n, cached)
+    written = min(n - cached, written)
     return dict(
-        input=max(0, n - cached - written),
+        input=n - cached - written,
         output=out,
         cacheRead=cached,
         cacheWrite=written,
@@ -114,6 +120,7 @@ class Journal:
         self.entries = []
         self.model_id, self.level = model_id, level
         self.sid, self.usage, self.file = None, {}, None
+        self.context_tokens = None
         self.id = str(uuid.uuid4())
         self.fork = None
         if args.fork:
@@ -150,6 +157,7 @@ class Journal:
                 self.id = header['id']
                 self.model_id = header['model']
                 self.level = header['level']
+                legacy_total = False
                 for raw in src:
                     entry = json.loads(raw)
                     if entry.get('parentId') != self.leaf:
@@ -158,13 +166,31 @@ class Journal:
                         )
                     self.entries.append(entry)
                     if entry['type'] == 'custom' and entry.get('customType') == TAG:
-                        self.sid, self.usage = entry['data']['id'], entry['data']['usage']
+                        counters = entry['data']['usage']
+                        legacy_total = (
+                            'input_tokens' in counters
+                            and 'last_context_tokens' not in counters
+                            and not single_request(counters, self.usage)
+                        )
+                        self.sid, self.usage = entry['data']['id'], counters
+                    elif entry['type'] == 'message' and entry['message']['role'] == 'assistant':
+                        if legacy_total:
+                            entry['message']['usage'] = usage_diff({}, {})
+                        legacy_total = False
                     if entry.get('customType') == TAG + '.fork':
                         self.fork = entry['data']
                     if entry['type'] == 'thinking_level_change':
                         self.level = entry['thinkingLevel']
             if self.sid:
                 self.check_cwd(self.sid)
+                n = self.usage.get('last_context_tokens')
+                try:
+                    p = HOME / 'sessions' / self.sid / '.state/meta.json'
+                    if not n and compat.local_file(p) and p.stat().st_size <= 4 * 1024 * 1024:
+                        n = read_json(p).get('last_context_tokens')
+                except (OSError, ValueError, AttributeError):
+                    pass
+                self.context_tokens = n if type(n) is int and n > 0 else None
             if not args.no_session:
                 self.file = self.path.open('ab', buffering=0)
         elif not args.no_session:
@@ -254,12 +280,17 @@ class Journal:
     def messages(self):
         return [e['message'] for e in self.entries if e['type'] == 'message']
 
-    def stats(self):
+    def stats(self, window):
         msgs = self.messages()
         tokens = usage_diff(self.usage, {})
         cost = tokens.pop('cost')['total']
         tokens['total'] = tokens.pop('totalTokens')
         return dict(
+            contextUsage=dict(
+                tokens=self.context_tokens,
+                contextWindow=window,
+                percent=100 * self.context_tokens / window if self.context_tokens else None,
+            ),
             sessionFile=str(self.path),
             sessionId=self.id,
             tokens=tokens,
@@ -345,6 +376,7 @@ class Run:
             msg['content'].append(call)
         self.message(msg, started=True)
         self.reply, self.text = None, ''
+        self.usage = usage_diff({}, {})
         return msg
 
     def tool_start(self, name, args):
@@ -400,6 +432,10 @@ class Run:
         elif kind == 'rollback':
             self.rollback = {k: ev[k] for k in ['restored', 'conflicts']}
             self.log.add('custom', customType=TAG + '.rollback', data=self.rollback)
+        elif kind == 'request_usage':
+            self.usage = usage_diff(ev['usage'], {})
+            if ev.get('contextTokens'):
+                self.log.context_tokens = ev['contextTokens']
         elif kind == 'text':
             self.delta(ev['delta'])
         elif kind == 'tool_start':
@@ -410,7 +446,13 @@ class Run:
             self.result = ev
             if self.session_seen and isinstance(ev.get('usage'), dict):
                 curr = ev['usage']
-                self.usage = usage_diff(curr, self.log.usage)
+                if curr.get('last_context_tokens'):
+                    self.log.context_tokens = curr['last_context_tokens']
+                elif 'last_context_tokens' not in curr and single_request(curr, self.log.usage):
+                    self.usage = usage_diff(curr, self.log.usage)
+                    self.log.context_tokens = (
+                        self.usage['totalTokens'] - self.usage['output'] or self.log.context_tokens
+                    )
                 self.log.bind(self.log.sid, curr)
         # Internal reasoning, retry payloads, and context edits belong to Freehand alone.
 
@@ -522,7 +564,7 @@ class Bridge:
         if op == 'get_available_thinking_levels':
             return {'levels': list(LEVELS)}
         if op == 'get_session_stats':
-            return self.log.stats()
+            return self.log.stats(self.model['contextWindow'])
         if op == 'get_entries':
             return self.log.history(req.get('since'))
         if op == 'get_messages':

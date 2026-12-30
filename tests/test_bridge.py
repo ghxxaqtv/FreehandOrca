@@ -95,6 +95,33 @@ class BridgeTests(unittest.TestCase):
             c.ask('prompt', ok=False, message='do not run')
         self.assertEqual([p.name for p in self.home.iterdir()], ['config.json'])
 
+    def test_legacy_multi_call_history_is_not_a_context_estimate(self):
+        with self.start() as c:
+            path = Path(c.ask('get_state')['sessionFile'])
+            c.prompt('synthetic-only')
+        entries = [json.loads(r) for r in path.read_bytes().splitlines()]
+        binding = next(e['data'] for e in reversed(entries) if e.get('customType') == 'freehand.orca.v1')
+        binding['usage'] = dict(
+            input_tokens=480000, cached_tokens=400000, cache_write_tokens=3000, output_tokens=1000, model_calls=8
+        )
+        entries[-1]['message']['usage'].update(
+            input=77000, cacheRead=400000, cacheWrite=3000, output=1000, totalTokens=481000
+        )
+        raw = b''.join(json.dumps(e).encode() + b'\n' for e in entries)
+        path.write_bytes(raw)
+        state = self.home / 'sessions' / binding['id'] / '.state'
+        state.mkdir()
+        for tokens in (None, 12345):
+            if tokens:
+                (state / 'meta.json').write_text(json.dumps({'last_context_tokens': tokens}))
+            with self.start('--session', str(path)) as c:
+                stats = c.ask('get_session_stats')
+                self.assertEqual(stats['tokens']['total'], 481000)
+                self.assertEqual(stats['contextUsage']['tokens'], tokens)
+                self.assertEqual(c.ask('get_messages')['messages'][-1]['usage']['totalTokens'], 0)
+                self.assertEqual(c.ask('get_entries')['entries'][-1]['message']['usage']['totalTokens'], 0)
+            self.assertEqual(path.read_bytes(), raw)
+
     def test_real_restart_and_continuity(self):
         text = '中文\u2028 with "quotes"\n$(echo nope) & C:\\x'
         with self.start(

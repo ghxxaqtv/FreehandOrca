@@ -62,7 +62,7 @@ class Migrate(unittest.TestCase):
         with (
             patch.object(bridge, 'wait_idle'),
             patch.object(bridge, 'idle', return_value=False),
-            patch.object(bridge, 'preflight', return_value='v2.0.0-alpha.4'),
+            patch.object(bridge, 'preflight', return_value='v2.0.0-alpha.5'),
         ):
             with self.assertRaisesRegex(RuntimeError, 'task started'):
                 bridge.migrate(package, self.dest, None, 90)
@@ -104,7 +104,7 @@ class Migrate(unittest.TestCase):
                 patch.object(bridge, 'checked', local),
             ):
                 bridge.migrate(package, self.dest, None, 90)
-            self.assertEqual(checked(self.installed, 'versions')['active'], 'v2.0.0-alpha.4')
+            self.assertEqual(checked(self.installed, 'versions')['active'], 'v2.0.0-alpha.5')
             self.assertEqual(bridge.sha(self.legacy / (self.sha + '.bin')), self.sha)
             self.assertEqual(checked(self.installed, 'rollback')['active'], bridge.STABLE)
             self.assertEqual(sid, ask())

@@ -124,6 +124,11 @@ def create_agent(module, folder, extra, before_request=None, *, progress):
             # and partially streamed responses can contain text AND tool calls in one response.
             if kind == 'assistant':
                 self.observe('public_reply', text=fields['text'])
+            elif kind == 'model_call' and fields.get('purpose') != 'compaction':
+                # account() records a completed inference here before its tool calls. Never
+                # forward the provider payload, internal compaction request, or keepalives.
+                keys = ('input_tokens', 'output_tokens', 'cached_tokens', 'cache_write_tokens', 'cost_usd')
+                self.observe('request_usage', usage={k: fields.get(k) or 0 for k in keys})
 
         def call_model(self):
             if before_request:
@@ -182,6 +187,7 @@ class Delivery:
         self.messages = []
         self.cancelled = False
         self.streamed = []
+        self.last_context = None
 
     def controls(self):
         # os.read avoids a buffered-reader lock held by a daemon thread at interpreter shutdown.
@@ -229,6 +235,11 @@ class Delivery:
     def observe(self, kind, data):
         if kind == 'model_call':
             self.streamed.clear()
+        elif kind == 'request_usage':
+            self.last_context = (
+                self.agent.meta.get('last_context_tokens') or data['usage']['input_tokens'] or None
+            )
+            emit('request_usage', usage=data['usage'], contextTokens=self.last_context)
         elif kind == 'stream' and data.get('event') == 'response.output_text.delta':
             delta = data['data'].get('delta')
             if isinstance(delta, str) and delta:
@@ -364,7 +375,7 @@ def hosted(home, req):
             'result',
             status=status,
             summary=summary,
-            usage={k: agent.meta.get(k, 0) for k in counters},
+            usage={**{k: agent.meta.get(k, 0) for k in counters}, 'last_context_tokens': delivery.last_context},
             **({'unusedTickets': returned} if returned else {}),
         )
 

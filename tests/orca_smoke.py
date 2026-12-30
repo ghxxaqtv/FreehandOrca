@@ -158,6 +158,13 @@ def main(exe, *, accounts=False):
                 interim.set()
                 finish.wait(25)
                 reply = completion('ORCA_LOCAL_SUCCESS')
+            if not accounts:
+                # One turn, three inferences. Orca must never see their sum as the last input.
+                reply['usage'] = dict(
+                    prompt_tokens=[65000, 76000, 49000][len(requests) - 1],
+                    completion_tokens=100,
+                    total_tokens=[65100, 76100, 49100][len(requests) - 1],
+                )
             raw = json.dumps(reply).encode()
             self.send_response(200)
             self.send_header('Content-Type', 'application/json')
@@ -284,6 +291,13 @@ def main(exe, *, accounts=False):
         )
         print('Entries:', [(x['kind'], str(x.get('text', ''))[:80]) for x in view['entries']], flush=True)
         assert status.get('outcome') == 'success' and 'ORCA_LOCAL_SUCCESS' in str(view['entries'])
+        journal = next((root / 'fh/orca-bridge/sessions').glob('*.jsonl'))
+        entries = [json.loads(line) for line in journal.read_bytes().splitlines()]
+        replies = [e['message']['usage'] for e in entries if e.get('message', {}).get('role') == 'assistant']
+        assert [u['totalTokens'] for u in replies] == [65100, 76100, 49100], replies
+        latest = next(e['data']['usage'] for e in reversed(entries) if e.get('customType') == 'freehand.orca.v1')
+        assert latest['last_context_tokens'] == 49000 and latest['input_tokens'] == 190000
+        print('Latest context vs cumulative input: 49000 vs 190000 OK', flush=True)
         assert [x['text'] for x in view['entries'] if x.get('role') == 'assistant'] == [
             '我先准备测试文件。',
             '测试文件已准备好，正在核对状态。',

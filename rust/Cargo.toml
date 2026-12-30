@@ -1,6 +1,6 @@
 [package]
 name = "freehand-orca"
-version = "2.0.0-alpha.4"
+version = "2.0.0-alpha.5"
 edition = "2024"
 rust-version = "1.90"
 license = "MIT"

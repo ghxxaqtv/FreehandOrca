@@ -114,7 +114,7 @@ fn model(route: &Route, catalog: &Value, multi: bool) -> Value {
     }
     json!({"id":route.id,"name":format!("Freehand · {title}{suffix}"),"provider":"freehand","api":"freehand-cli","baseUrl":"local://freehand",
         "input":if vision {vec!["text","image"]}else{vec!["text"]},"reasoning":true,"thinkingLevelMap":levels,
-        "contextWindow":meta["context_window"].as_u64().unwrap_or(128000),"maxTokens":meta["max_output_tokens"].as_u64().unwrap_or(16384),
+        "contextWindow":meta["context_window"].as_u64().filter(|n| *n>0).unwrap_or(128000),"maxTokens":meta["max_output_tokens"].as_u64().unwrap_or(16384),
         "cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0}})
 }
 struct Active {
@@ -352,7 +352,9 @@ impl Bridge {
     ) -> Result<Value> {
         Ok(match op {
             "get_state" => self.state(),
-            "get_session_stats" => self.log.stats(),
+            "get_session_stats" => self
+                .log
+                .stats(self.model["contextWindow"].as_u64().unwrap_or(128000)),
             "get_available_models" => {
                 let catalog = Catalog::read(&self.base)?;
                 let data = journal::read(&self.base.join("models.json")).unwrap_or_default();

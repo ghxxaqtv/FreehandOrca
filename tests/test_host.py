@@ -135,6 +135,71 @@ class HostedTest(unittest.TestCase):
             out.append(c.next())
         return out
 
+    def test_request_usage_and_context_are_not_session_totals(self):
+        # Several model requests per user turn; a single request may call several tools.
+        # Simulate heavy caching and a smaller post-compaction input. No account required.
+        (self.home / 'models.json').write_text(
+            json.dumps({'models': {'test-local': {'context_window': 100000}}})
+        )
+        self.cfg.update(provider='openai-responses', stream=False)
+        inputs = [80000, 92000, 32000, 41000, 10000]
+
+        def respond(_):
+            i = len(self.requests) - 1
+            count = inputs[i]
+            usage = dict(
+                input_tokens=count, output_tokens=150, input_tokens_details={'cached_tokens': count - 500}
+            )
+            if i < 3:
+                output = [
+                    dict(
+                        type='function_call',
+                        id=f'fc_{i}_{k}',
+                        call_id=f'call_{i}_{k}',
+                        name='orca_write_file',
+                        arguments=json.dumps({'path': f'out-{k}.txt', 'content': str(i)}),
+                    )
+                    for k in range(2 if i == 0 else 1)
+                ]
+            else:
+                output = [
+                    dict(
+                        type='message',
+                        role='assistant',
+                        id=f'msg_{i}',
+                        content=[{'type': 'output_text', 'text': 'OK'}],
+                    )
+                ]
+            return dict(status='completed', model='test-local', id=f'resp_{i}', usage=usage, output=output)
+
+        self.respond = respond
+        with self.start() as c:
+            path = c.ask('get_state')['sessionFile']
+            self.assertIsNone(c.ask('get_session_stats')['contextUsage']['tokens'])
+            events = c.prompt('synthetic')
+            live = [
+                e['message']['usage']
+                for e in events
+                if e['type'] == 'message_end' and e['message']['role'] == 'assistant'
+            ]
+            self.assertEqual([u['totalTokens'] for u in live], [80150, 0, 92150, 32150, 41150])
+            self.assertEqual(
+                [u['input'] + u['cacheRead'] + u['cacheWrite'] for u in live], [80000, 0, 92000, 32000, 41000]
+            )
+            self.assertEqual(live[-1]['cacheRead'], 40500)
+            stats = c.ask('get_session_stats')
+            self.assertEqual(stats['tokens']['total'], 245600)
+            self.assertEqual(stats['contextUsage'], dict(tokens=41000, contextWindow=100000, percent=41.0))
+        with self.start('--session', path) as c:
+            self.assertEqual(c.ask('get_session_stats')['contextUsage'], stats['contextUsage'])
+            restored = [m['usage'] for m in c.ask('get_messages')['messages'] if m['role'] == 'assistant']
+            self.assertEqual(restored, live)
+            c.prompt('follow up')
+            stats = c.ask('get_session_stats')
+            self.assertEqual(stats['tokens']['total'], 255750)
+            self.assertEqual(stats['contextUsage']['percent'], 10.0)
+        self.assertEqual(len(self.requests), 5)
+
     def test_chat_progress_and_silence_reminders(self):
         # Five successive function-only responses must trigger the native reminder, not a
         # separate model request or a bridge-generated assistant entry.

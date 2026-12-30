@@ -4,7 +4,7 @@
 
 Use a locally installed Freehand runtime from **Orca's Pi Chat**. Orca handles worktrees, dispatch and the chat UI. Freehand handles model requests, tools and conversation state. This bridge implements Pi RPC without running the Pi model loop or modifying either application's installation.
 
-**Source preview `v2.0.0-alpha.4` for Windows x64.** Tested with Windows 11, Orca 1.4.324 and Freehand 0.2.1. The bridge depends on internal Freehand interfaces. Revalidate before upgrading. This is not an ACP server.
+**Source preview `v2.0.0-alpha.5` for Windows x64.** Tested with Windows 11, Orca 1.4.324 and Freehand 0.2.1. The bridge depends on internal Freehand interfaces. Revalidate before upgrading. This is not an ACP server.
 
 ## Before you start
 
@@ -22,8 +22,8 @@ cd FreehandOrca
 py -3.12 -m venv .venv
 $py = (Resolve-Path .\.venv\Scripts\python.exe).Path
 & $py -m pip install -r requirements-build.txt
-& $py -I -B build_rust.py dist\v2.0.0-alpha.4
-$fh = (Resolve-Path .\dist\v2.0.0-alpha.4\FreehandOrca.exe).Path
+& $py -I -B build_rust.py dist\v2.0.0-alpha.5
+$fh = (Resolve-Path .\dist\v2.0.0-alpha.5\FreehandOrca.exe).Path
 & $fh --locate --json
 & $fh --doctor --json
 ```

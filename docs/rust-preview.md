@@ -1,8 +1,14 @@
-# Rust 试验版 · 2.0.0-alpha.4
+# Rust 试验版 · 2.0.0-alpha.5
 
 > **多账号派单**：[独立登录、按模型选择账号和历史会话位置](accounts.md)。`desktop` 跟随桌面登录；命名账号独立绑定。
 
-`rust-rewrite` 从 `v1.5.0` 分出，保留原 Python 实现和发行工具。直接构建不会改正式安装。已使用[固定入口](launcher.md)时，无需更改 Pi 配置，首次需通过 `install` 注册完整发行目录，注册后才可用 `use v2.0.0-alpha.4` 切换。 这是 Windows x64 多文件试验包，不能单独分发 EXE。不要用 v1 的单文件部署器安装它。
+`rust-rewrite` 从 `v1.5.0` 分出，保留原 Python 实现和发行工具。直接构建不会改正式安装。已使用[固定入口](launcher.md)时，无需更改 Pi 配置，首次需通过 `install` 注册完整发行目录，注册后才可用 `use v2.0.0-alpha.5` 切换。 这是 Windows x64 多文件试验包，不能单独分发 EXE。不要用 v1 的单文件部署器安装它。
+
+## 上下文与累计用量（alpha.5 起）
+
+- Orca 的上下文条表示最近一次正常模型请求的输入占用，不是整轮任务的累计账单。`get_session_stats.contextUsage` 单独上报 `tokens`、`contextWindow` 和百分比；`tokens.total` 仍累计整个会话的输入与输出，允许超过窗口。用量由运行时提供，工具运行期间不按字符数预测下一次请求。
+- 每次模型响应分别生成 Pi `usage`，输入中的缓存读取、写入只各算一次。一个响应触发多个工具时只给第一条消息记量；内部压缩、保活不作为普通助手消息显示。下一次模型请求可以比上一次小，不固定在历史峰值，也不截断到 100%。
+- 恢复旧聊天时从已校验会话的本地元数据读取最后的上下文数字；回放时在内存中忽略旧版把多次调用合并在最后消息上的用量，不重写日志。无法确定占用时可返回未知值，不以累计账单代替。Orca 自身缓存的旧显示可能需重启对应 RPC 或收到新响应才能更新。
 
 ## 自定义安装位置（alpha.4）
 
@@ -19,7 +25,7 @@
 
 ```powershell
 # 从仓库根目录执行
-$exe = (Resolve-Path .\dist\v2.0.0-alpha.4\FreehandOrca.exe).Path
+$exe = (Resolve-Path .\dist\v2.0.0-alpha.5\FreehandOrca.exe).Path
 & $exe --version
 & $exe --doctor --json
 & $exe --orca-trust --json

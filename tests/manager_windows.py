@@ -10,7 +10,7 @@ import tempfile
 import unittest
 
 STABLE = 'v1.5.0'
-RUST = 'v2.0.0-alpha.4'
+RUST = 'v2.0.0-alpha.5'
 NAME = 'FreehandOrca.exe'
 
 

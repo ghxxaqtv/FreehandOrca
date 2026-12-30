@@ -65,6 +65,6 @@ if __name__ == '__main__':
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('output', type=Path)
     ap.add_argument('--stable', type=Path, default=BASE / 'dist/v1.5.0')
-    ap.add_argument('--candidate', type=Path, default=BASE / 'dist/v2.0.0-alpha.4')
+    ap.add_argument('--candidate', type=Path, default=BASE / 'dist/v2.0.0-alpha.5')
     args = ap.parse_args()
     build(args.output.resolve(), args.stable.resolve(), args.candidate.resolve())

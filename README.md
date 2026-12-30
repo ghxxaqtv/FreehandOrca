@@ -4,7 +4,7 @@
 
 在 **Orca 的 Pi Chat** 中使用本机 Freehand。Orca 负责工作树、派单和聊天界面；Freehand 负责模型、会话与工具。桥接器使用 Pi RPC 协议，不启动 Pi 的模型循环，也不修改 Orca 或 Freehand 安装包。
 
-**Windows x64 · 源码预览版 `v2.0.0-alpha.4`**。验证环境为 Windows 11、Orca 1.4.324、Freehand 0.2.1。依赖 Freehand 内部接口；其他版本须重新验证。不是官方产品，也不是 ACP 服务端。
+**Windows x64 · 源码预览版 `v2.0.0-alpha.5`**。验证环境为 Windows 11、Orca 1.4.324、Freehand 0.2.1。依赖 Freehand 内部接口；其他版本须重新验证。不是官方产品，也不是 ACP 服务端。
 
 ## 使用前须知
 
@@ -22,8 +22,8 @@ cd FreehandOrca
 py -3.12 -m venv .venv
 $py = (Resolve-Path .\.venv\Scripts\python.exe).Path
 & $py -m pip install -r requirements-build.txt
-& $py -I -B build_rust.py dist\v2.0.0-alpha.4
-$fh = (Resolve-Path .\dist\v2.0.0-alpha.4\FreehandOrca.exe).Path
+& $py -I -B build_rust.py dist\v2.0.0-alpha.5
+$fh = (Resolve-Path .\dist\v2.0.0-alpha.5\FreehandOrca.exe).Path
 & $fh --locate --json
 & $fh --doctor --json
 ```

@@ -36,6 +36,13 @@ pub fn valid_sid(id: &str) -> bool {
             _ => c.is_ascii_digit(),
         })
 }
+pub fn single_request(current: &Value, previous: &Value) -> bool {
+    let before = previous["model_calls"].as_u64().unwrap_or_default();
+    current["model_calls"]
+        .as_u64()
+        .is_some_and(|calls| calls.checked_sub(before) == Some(1))
+}
+
 pub fn usage(current: &Value, previous: &Value) -> Value {
     let diff = |k: &str| {
         current[k]
@@ -49,6 +56,8 @@ pub fn usage(current: &Value, previous: &Value) -> Value {
         diff("cache_write_tokens"),
         diff("output_tokens"),
     );
+    let c = c.min(n);
+    let w = w.min(n - c);
     let cost = (current["cost_usd"].as_f64().unwrap_or_default()
         - previous["cost_usd"].as_f64().unwrap_or_default())
     .max(0.0);
@@ -69,6 +78,7 @@ pub struct Journal {
     pub fork: Value,
     pub sid: Option<String>,
     pub counters: Value,
+    pub context_tokens: Option<u64>,
     entries: Vec<Value>,
     file: Option<File>,
     _guard: Option<File>,
@@ -116,6 +126,7 @@ impl Journal {
             fork,
             sid: None,
             counters: json!({}),
+            context_tokens: None,
             entries: Vec::new(),
             file: None,
             _guard: None,
@@ -211,8 +222,9 @@ impl Journal {
             self.public_id = self.model.clone();
         }
         self.level = string("level")?;
+        let mut legacy_total = false;
         for row in lines {
-            let e: Value = serde_json::from_str(&row?)?;
+            let mut e: Value = serde_json::from_str(&row?)?;
             ensure!(
                 e["id"].is_string() && &e["parentId"] == self.leaf(),
                 "Session history is inconsistent"
@@ -224,7 +236,18 @@ impl Journal {
                     "Session ID changed"
                 );
                 self.sid = Some(id.to_owned());
-                self.counters = e["data"]["usage"].clone();
+                let counters = &e["data"]["usage"];
+                // Older mirrors put a whole multi-call turn on the next assistant message.
+                // Keep billing counters intact, but never replay that total as live context.
+                legacy_total = counters.get("input_tokens").is_some()
+                    && counters.get("last_context_tokens").is_none()
+                    && !single_request(counters, &self.counters);
+                self.counters = counters.clone();
+            } else if e["type"] == "message" && e["message"]["role"] == "assistant" {
+                if legacy_total {
+                    e["message"]["usage"] = usage(&Value::Null, &Value::Null);
+                }
+                legacy_total = false;
             } else if e["customType"] == "freehand.orca.v1.fork" {
                 self.fork = e["data"].clone();
             } else if e["type"] == "thinking_level_change" {
@@ -237,6 +260,23 @@ impl Journal {
         }
         if let Some(s) = &self.sid {
             self.check_session(s)?;
+            self.context_tokens = self.counters["last_context_tokens"]
+                .as_u64()
+                .filter(|n| *n > 0);
+            if self.context_tokens.is_none() {
+                // Read only metadata belonging to this already validated native session.
+                let path = self.home.join("sessions").join(s).join(".state/meta.json");
+                if dunce::canonicalize(&path).is_ok_and(|p| p == path)
+                    && path
+                        .metadata()
+                        .is_ok_and(|m| m.is_file() && m.len() <= 4 * 1024 * 1024)
+                {
+                    self.context_tokens = read(&path)
+                        .ok()
+                        .and_then(|v| v["last_context_tokens"].as_u64())
+                        .filter(|n| *n > 0);
+                }
+            }
         }
         Ok(())
     }
@@ -332,7 +372,7 @@ impl Journal {
             .map(|e| &e["message"])
             .collect()
     }
-    pub fn stats(&self) -> Value {
+    pub fn stats(&self, window: u64) -> Value {
         let m = self.messages();
         let count = |role: &str| m.iter().filter(|v| v["role"] == role).count();
         let mut tokens = usage(&self.counters, &Value::Null);
@@ -341,7 +381,11 @@ impl Journal {
         let map = tokens.as_object_mut().unwrap();
         map.remove("totalTokens");
         map.remove("cost");
-        json!({"sessionFile":self.path,"sessionId":self.id,"tokens":tokens,"cost":cost,"userMessages":count("user"),"assistantMessages":count("assistant"),"totalMessages":m.len(),"toolCalls":self.counters["tool_calls"].as_u64().unwrap_or_default(),"toolResults":count("toolResult")})
+        let percent = self
+            .context_tokens
+            .map(|v| v as f64 * 100.0 / window as f64);
+        json!({"contextUsage":{"tokens":self.context_tokens,"contextWindow":window,"percent":percent},
+               "sessionFile":self.path,"sessionId":self.id,"tokens":tokens,"cost":cost,"userMessages":count("user"),"assistantMessages":count("assistant"),"totalMessages":m.len(),"toolCalls":self.counters["tool_calls"].as_u64().unwrap_or_default(),"toolResults":count("toolResult")})
     }
 }
 

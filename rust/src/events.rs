@@ -1,7 +1,7 @@
 //! Translate events, never execute reported tools or expose raw tool output.
 use crate::{
     emit,
-    journal::{Journal, now, usage},
+    journal::{Journal, now, single_request, usage},
 };
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -163,7 +163,7 @@ pub struct Turn {
     reply: Option<Value>,
     text: String,
     tools: Vec<Tool>,
-    cost: Value,
+    response_usage: Value,
     seen: bool,
     result: Option<Value>,
     rollback: Option<Value>,
@@ -174,7 +174,7 @@ impl Turn {
     }
     pub fn begin(log: &mut Journal, input: &Input) -> Result<Self> {
         let mut turn = Self {
-            cost: usage(&Value::Null, &Value::Null),
+            response_usage: usage(&Value::Null, &Value::Null),
             ..Self::default()
         };
         emit(json!({"type":"agent_start"}))?;
@@ -200,14 +200,16 @@ impl Turn {
     }
     fn start(&mut self, log: &Journal) -> Result<()> {
         if self.reply.is_none() {
-            let m = json!({"role":"assistant","content":[],"timestamp":now(),"provider":"freehand","model":log.public_id,"api":"freehand-cli","thinkingLevel":log.level,"stopReason":"pending","usage":self.cost});
+            let m = json!({"role":"assistant","content":[],"timestamp":now(),"provider":"freehand","model":log.public_id,"api":"freehand-cli","thinkingLevel":log.level,"stopReason":"pending","usage":self.response_usage});
             emit(json!({"type":"message_start","message":m}))?;
             self.reply = Some(m);
         }
         Ok(())
     }
     fn update(&self, event: Value) -> Result<()> {
-        emit(json!({"type":"message_update","usage":self.cost,"assistantMessageEvent":event}))
+        emit(
+            json!({"type":"message_update","usage":self.response_usage,"assistantMessageEvent":event}),
+        )
     }
     fn delta(&mut self, log: &Journal, s: &str) -> Result<()> {
         if s.is_empty() {
@@ -230,7 +232,7 @@ impl Turn {
         self.start(log)?;
         let mut m = self.reply.take().unwrap();
         m["stopReason"] = json!(reason);
-        m["usage"] = self.cost.clone();
+        m["usage"] = self.response_usage.clone();
         let mut parts = vec![];
         if !self.text.is_empty() {
             self.update(json!({"type":"text_end","contentIndex":0,"content":self.text}))?;
@@ -244,6 +246,8 @@ impl Turn {
             m["errorMessage"] = Value::String(s);
         }
         self.message(log, m.clone())?;
+        // Several tool calls may belong to a single response. Charge it exactly once.
+        self.response_usage = usage(&Value::Null, &Value::Null);
         Ok(m)
     }
     fn tool_start(&mut self, log: &mut Journal, name: &str, meta: &Value) -> Result<()> {
@@ -342,6 +346,12 @@ impl Turn {
                 }
                 self.seen = true;
             }
+            "request_usage" => {
+                self.response_usage = usage(&e["usage"], &Value::Null);
+                if let Some(n) = e["contextTokens"].as_u64().filter(|n| *n > 0) {
+                    log.context_tokens = Some(n);
+                }
+            }
             "text" => self.delta(log, e["delta"].as_str().context("Missing text delta")?)?,
             "tool_start" => self.tool_start(
                 log,
@@ -381,7 +391,21 @@ impl Turn {
                             .is_some_and(|m| m.values().all(|v| v.is_number() || v.is_null())),
                         "Invalid usage"
                     );
-                    self.cost = usage(counters, &log.counters);
+                    // Only old workers with exactly one confirmed call can use a delta.
+                    // Native results always include last_context_tokens (null if unknown).
+                    if let Some(n) = counters["last_context_tokens"].as_u64().filter(|n| *n > 0) {
+                        log.context_tokens = Some(n);
+                    } else if counters.get("last_context_tokens").is_none()
+                        && single_request(counters, &log.counters)
+                    {
+                        self.response_usage = usage(counters, &log.counters);
+                        let n = self.response_usage["input"].as_u64().unwrap_or(0)
+                            + self.response_usage["cacheRead"].as_u64().unwrap_or(0)
+                            + self.response_usage["cacheWrite"].as_u64().unwrap_or(0);
+                        if n > 0 {
+                            log.context_tokens = Some(n);
+                        }
+                    }
                     let id = log.sid.clone().context("Missing active session")?;
                     log.bind(&id, counters.clone())?;
                 }
