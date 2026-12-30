@@ -1,4 +1,6 @@
 //! Rust Pi JSONL endpoint. One owner for the journal, live turn, and pending messages.
+mod accounts;
+use accounts::{Catalog, Route};
 mod events;
 mod journal;
 mod worker;
@@ -95,18 +97,22 @@ fn notify(message: String) -> Result<()> {
         json!({"type":"extension_ui_request","id":Uuid::new_v4().simple().to_string(),"method":"notify","notifyType":"warning","message":message}),
     )
 }
-fn model(log: &Journal) -> Value {
-    let catalog = journal::read(&log.home.join("models.json")).unwrap_or_default();
-    let meta = &catalog["models"][&log.model];
+fn model(route: &Route, catalog: &Value, multi: bool) -> Value {
+    let meta = &catalog["models"][&route.raw];
     let vision = meta["input_modalities"]
         .as_array()
         .is_none_or(|v| v.iter().any(|m| m == "image"));
-    let title = meta["display_name"].as_str().unwrap_or(&log.model);
+    let title = meta["display_name"].as_str().unwrap_or(&route.raw);
+    let suffix = if multi {
+        format!(" · {}", route.name)
+    } else {
+        String::new()
+    };
     let mut levels = json!({"off":null,"minimal":null});
     for level in LEVELS {
         levels[level] = json!(level);
     }
-    json!({"id":log.model,"name":format!("Freehand · {title}"),"provider":"freehand","api":"freehand-cli","baseUrl":"local://freehand",
+    json!({"id":route.id,"name":format!("Freehand · {title}{suffix}"),"provider":"freehand","api":"freehand-cli","baseUrl":"local://freehand",
         "input":if vision {vec!["text","image"]}else{vec!["text"]},"reasoning":true,"thinkingLevelMap":levels,
         "contextWindow":meta["context_window"].as_u64().unwrap_or(128000),"maxTokens":meta["max_output_tokens"].as_u64().unwrap_or(16384),
         "cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0}})
@@ -117,26 +123,50 @@ struct Active {
 }
 struct Bridge {
     args: Args,
+    base: PathBuf,
     log: Journal,
     model: Value,
     pending: VecDeque<Input>,
     active: Option<Active>,
+    model_rejected: bool,
 }
 impl Bridge {
     async fn open(home: PathBuf, args: Args) -> Result<Self> {
+        let base = home;
+        let routes = Catalog::read(&base)?;
+        let mut route = routes.select(
+            args.model.as_deref(),
+            args.session.as_deref().or(args.fork.as_deref()),
+        )?;
+        let home = route.home.clone();
         let fork = if let Some(path) = &args.fork {
             ensure!(
                 !args.no_session && !args.options.no_context_files && args.session.is_none(),
                 "A fork needs an independent, persistent chat with project context"
             );
-            Worker::one_shot(&home, json!({"op":"fork","path":path}), "fork").await?
+            Worker::one_shot(
+                &home,
+                json!({"op":"fork","path":path,"base":base,"account":route.key}),
+                "fork",
+            )
+            .await?
         } else {
             Value::Null
         };
-        let mut log = Journal::open(home, args.session.as_deref(), args.no_session, fork)?;
+        let mut log = Journal::open(
+            &base,
+            &route,
+            args.session.as_deref(),
+            args.no_session,
+            fork,
+        )?;
+        if route.key.is_none() && log.model != route.raw {
+            route.raw = log.model.clone();
+            route.id = log.model.clone();
+        }
         if let Some(m) = &args.model {
             ensure!(
-                m == &log.model || m == &format!("freehand/{}", log.model),
+                m == &route.id || m == &format!("freehand/{}", route.id),
                 "Model does not match the Freehand session"
             );
         }
@@ -144,11 +174,17 @@ impl Bridge {
             log.set_level(level)?;
         }
         Ok(Self {
-            model: model(&log),
+            model: model(
+                &route,
+                &journal::read(&base.join("models.json")).unwrap_or_default(),
+                routes.routes.len() > 1,
+            ),
+            base,
             args,
             log,
             pending: VecDeque::new(),
             active: None,
+            model_rejected: false,
         })
     }
     fn state(&self) -> Value {
@@ -266,11 +302,16 @@ impl Bridge {
         if a.turn.ended() {
             return Ok(false);
         }
-        if !a.worker.trusted {
+        if !a.worker.trusted && self.log.account.is_none() {
             return Ok(true);
         }
         if !a.worker.ready {
-            Worker::one_shot(&self.log.home, json!({"op":"check"}), "ok").await?;
+            Worker::one_shot(
+                &self.log.home,
+                json!({"op":"check","base":self.base,"account":self.log.account,"trusted":a.worker.trusted}),
+                "ok",
+            )
+            .await?;
             return Ok(true);
         }
         let ticket = Uuid::new_v4().simple().to_string();
@@ -312,7 +353,16 @@ impl Bridge {
         Ok(match op {
             "get_state" => self.state(),
             "get_session_stats" => self.log.stats(),
-            "get_available_models" => json!({"models":[self.model]}),
+            "get_available_models" => {
+                let catalog = Catalog::read(&self.base)?;
+                let data = journal::read(&self.base.join("models.json")).unwrap_or_default();
+                let models = catalog
+                    .routes
+                    .iter()
+                    .map(|r| model(r, &data, catalog.routes.len() > 1))
+                    .collect::<Vec<_>>();
+                json!({"models":models})
+            }
             "get_available_thinking_levels" => json!({"levels":LEVELS}),
             "get_entries" => self.log.history(&req["since"])?,
             "get_messages" => json!({"messages":self.log.messages()}),
@@ -326,6 +376,10 @@ impl Bridge {
                 ensure!(
                     !self.args.readonly(),
                     "Freehand requires an unrestricted persistent chat. No task was sent."
+                );
+                ensure!(
+                    !self.model_rejected,
+                    "Last model selection failed. Select a valid account before sending."
                 );
                 let mut item = Input::parse(req, &self.model)?;
                 if let Some(a) = &self.active {
@@ -345,12 +399,33 @@ impl Bridge {
                 }
             }
             "set_model" => {
+                self.model_rejected = true;
                 ensure!(
-                    self.active.is_none()
-                        && req["provider"] == "freehand"
-                        && req["modelId"] == self.log.model,
+                    self.active.is_none() && req["provider"] == "freehand",
                     "Model unavailable or already busy"
                 );
+                let id = req["modelId"].as_str().context("Missing model ID")?;
+                if id != self.log.public_id {
+                    ensure!(
+                        self.args.session.is_none()
+                            && self.args.fork.is_none()
+                            && self.log.unstarted(),
+                        "Account pinned. Please start a new chat."
+                    );
+                    let catalog = Catalog::read(&self.base)?;
+                    let route = catalog.select(Some(id), None)?;
+                    let mut next =
+                        Journal::open(&self.base, &route, None, self.args.no_session, Value::Null)?;
+                    next.set_level(&self.log.level)?;
+                    let old = std::mem::replace(&mut self.log, next);
+                    old.discard_empty();
+                    self.model = model(
+                        &route,
+                        &journal::read(&self.base.join("models.json")).unwrap_or_default(),
+                        catalog.routes.len() > 1,
+                    );
+                }
+                self.model_rejected = false;
                 self.model.clone()
             }
             "set_thinking_level" => {
@@ -448,6 +523,14 @@ async fn main() -> Result<ExitCode> {
         println!("{}", env!("CARGO_PKG_VERSION"));
         return Ok(ExitCode::SUCCESS);
     }
+    if args.get(1).is_some_and(|a| a == "account")
+        && (args.len() == 2 || args.iter().any(|a| matches!(a.as_str(), "-h" | "--help")))
+    {
+        println!(
+            "FreehandOrca account <action> [name] [--json]\n  list | status | sessions NAME\n  add NAME       Sign in with ChatGPT in a new isolated profile\n  login NAME     Reauthorize the same account\n  use NAME       Set the default for new chats (desktop = original settings)\n  remove NAME    Disable routing; retain login and history\n  enable NAME    Restore routing after checking the login"
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
     let home = env::var_os("FREEHAND_HOME")
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
@@ -457,7 +540,8 @@ async fn main() -> Result<ExitCode> {
     if matches!(
         args.get(1).map(String::as_str),
         Some(
-            "--doctor"
+            "account"
+                | "--doctor"
                 | "--orca-trust"
                 | "--check-project"
                 | "--approve-extension"

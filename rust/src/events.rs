@@ -146,7 +146,7 @@ impl Turn {
     }
     fn start(&mut self, log: &Journal) -> Result<()> {
         if self.reply.is_none() {
-            let m = json!({"role":"assistant","content":[],"timestamp":now(),"provider":"freehand","model":log.model,"api":"freehand-cli","thinkingLevel":log.level,"stopReason":"pending","usage":self.cost});
+            let m = json!({"role":"assistant","content":[],"timestamp":now(),"provider":"freehand","model":log.public_id,"api":"freehand-cli","thinkingLevel":log.level,"stopReason":"pending","usage":self.cost});
             emit(json!({"type":"message_start","message":m}))?;
             self.reply = Some(m);
         }

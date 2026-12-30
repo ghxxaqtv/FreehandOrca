@@ -1,12 +1,14 @@
-# Rust 试验版 · 2.0.0-alpha.1
+# Rust 试验版 · 2.0.0-alpha.2
 
-`rust-rewrite` 从 `v1.5.0` 分出，保留原 Python 实现和发行工具。直接构建不会改正式安装。已使用[固定入口](launcher.md)时，无需更改 Pi 配置，通过 `use v2.0.0-alpha.1` 切换即可。 这是 Windows x64 多文件试验包，不能单独分发 EXE。不要用 v1 的单文件部署器安装它。
+> **多账号派单**：[独立登录、按模型选择账号和历史会话位置](accounts.md)。`desktop` 跟随桌面登录；命名账号独立绑定。
+
+`rust-rewrite` 从 `v1.5.0` 分出，保留原 Python 实现和发行工具。直接构建不会改正式安装。已使用[固定入口](launcher.md)时，无需更改 Pi 配置，首次需通过 `install` 注册完整发行目录，注册后才可用 `use v2.0.0-alpha.2` 切换。 这是 Windows x64 多文件试验包，不能单独分发 EXE。不要用 v1 的单文件部署器安装它。
 
 ## 本机试用
 
 ```powershell
 cd .\FreehandOrca
-$exe = (Resolve-Path .\dist\v2.0.0-alpha.1\FreehandOrca.exe).Path
+$exe = (Resolve-Path .\dist\v2.0.0-alpha.2\FreehandOrca.exe).Path
 & $exe --version
 & $exe --doctor --json
 & $exe --orca-trust --json

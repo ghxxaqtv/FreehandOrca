@@ -1,4 +1,5 @@
 //! Pi-compatible journal. Freehand history is owned by the runtime, not reconstructed here.
+use crate::accounts::Route;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -57,6 +58,9 @@ pub fn usage(current: &Value, previous: &Value) -> Value {
 
 pub struct Journal {
     pub home: PathBuf,
+    pub base: PathBuf,
+    pub public_id: String,
+    pub account: Option<String>,
     pub cwd: PathBuf,
     pub path: PathBuf,
     pub id: String,
@@ -71,11 +75,13 @@ pub struct Journal {
 }
 impl Journal {
     pub fn open(
-        home: PathBuf,
+        base: &Path,
+        route: &Route,
         session: Option<&Path>,
         transient: bool,
         fork: Value,
     ) -> Result<Self> {
+        let home = route.home.clone();
         let cfg = read(&home.join("config.json"))?;
         let id = Uuid::new_v4().to_string();
         let root = home.join("orca-bridge/sessions");
@@ -95,6 +101,9 @@ impl Journal {
         }
         let mut log = Self {
             home,
+            base: base.to_owned(),
+            account: route.key.clone(),
+            public_id: route.id.clone(),
             cwd,
             path,
             id,
@@ -146,7 +155,7 @@ impl Journal {
                 log.file = Some(OpenOptions::new().append(true).open(&log.path)?);
             } else {
                 let mut file = File::create_new(&log.path)?;
-                let header = json!({"type":"session","bridge":TAG,"version":3,"id":log.id,"timestamp":stamp(),"cwd":log.cwd,"model":log.model,"level":log.level});
+                let header = json!({"type":"session","bridge":TAG,"version":3,"id":log.id,"timestamp":stamp(),"cwd":log.cwd,"model":log.model,"level":log.level,"account":log.account,"publicModel":log.public_id});
                 writeln!(file, "{header}")?;
                 log.file = Some(file);
                 if !log.fork.is_null() {
@@ -155,6 +164,21 @@ impl Journal {
             }
         }
         Ok(log)
+    }
+    pub fn unstarted(&self) -> bool {
+        self.sid.is_none()
+            && self.fork.is_null()
+            && self
+                .entries
+                .iter()
+                .all(|e| e["type"] == "thinking_level_change")
+    }
+    pub fn discard_empty(mut self) {
+        if self.unstarted() && self.file.take().is_some() {
+            let _ = fs::remove_file(&self.path);
+            self._guard.take();
+            let _ = fs::remove_file(self.path.with_extension("lock"));
+        }
     }
     fn load(&mut self) -> Result<()> {
         let mut lines = BufReader::new(File::open(&self.path)?).lines();
@@ -173,6 +197,19 @@ impl Journal {
         );
         self.id = string("id")?;
         self.model = string("model")?;
+        ensure!(
+            header["account"] == json!(self.account),
+            "Account mismatch in session header"
+        );
+        if self.account.is_some() {
+            ensure!(
+                header["publicModel"] == self.public_id
+                    && read(&self.home.join("config.json"))?["model"] == self.model,
+                "Account model mismatch"
+            );
+        } else {
+            self.public_id = self.model.clone();
+        }
         self.level = string("level")?;
         for row in lines {
             let e: Value = serde_json::from_str(&row?)?;
@@ -213,7 +250,7 @@ impl Journal {
             let mut msg = json!({"role":row["role"],"content":[{"type":"text","text":row["text"]}],"timestamp":now()});
             if msg["role"] == "assistant" {
                 msg["provider"] = json!("freehand");
-                msg["model"] = json!(self.model);
+                msg["model"] = json!(self.public_id);
                 msg["api"] = json!("freehand-cli");
                 msg["stopReason"] = json!("stop");
                 msg["usage"] = usage(&Value::Null, &Value::Null);

@@ -21,7 +21,58 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_host import completion, tool
 
 
-def main(exe):
+def account_calls(call, models, root, requests, resume):
+    profiles = json.loads((root / 'fh/orca-bridge/accounts.json').read_bytes())['profiles']
+    expected = {f'freehand/acct-{p["slug"]}-test-local': p['key'] for p in profiles}
+    assert {m['id'] for m in models} == {'freehand/test-local', *expected}, models
+    assert [m['id'] for m in models if m.get('isDefault')] == ['freehand/acct-b-test-local']
+    print('Account models:', [(m['id'], m.get('isDefault')) for m in models], flush=True)
+    chats = []
+    for index, (model, key) in enumerate(expected.items()):
+        prompt = 'ORCA_ACCOUNT_' + str(index)
+        launch = call(
+            'agent',
+            'launch',
+            '--worktree',
+            'path:' + str(root / 'work'),
+            '--agent',
+            'pi',
+            '--surface',
+            'chat',
+            '--model',
+            model,
+            '--prompt',
+            prompt,
+        )
+        agent = 'orca_session_id:' + launch['outcome']['sessionId']
+        chats.append((agent, prompt, key))
+    try:
+        for _ in range(70):
+            if len(requests) >= 2:
+                break
+            time.sleep(0.2)
+        assert len(requests) == 2, str([call('agent', 'read', c[0]) for c in chats])[:1200]
+        for _, prompt, key in chats:
+            body = next(body for path, body in requests if path.startswith('/' + key + '/'))
+            assert prompt in str(body['input']) and body['model'] == 'test-local'
+            assert 'ORCA_AUTOTRUST_SENTINEL' in str(body['input'])
+    finally:
+        resume.set()
+    for agent, _, key in chats:
+        for _ in range(24):
+            view = call('agent', 'read', agent)
+            if 'LOCAL_ACCOUNT_OK' in str(view['entries']):
+                break
+            time.sleep(0.3)
+        assert 'LOCAL_ACCOUNT_OK' in str(view['entries']), str(view)[:750]
+        home = root / 'fh/orca-bridge/accounts' / key
+        assert len(list((home / 'sessions').iterdir())) == 1
+        assert len(list((home / 'orca-bridge/sessions').glob('*.jsonl'))) == 1
+    assert not (root / 'fh/sessions').exists()
+    print('Concurrent Orca Chat account routing: OK', flush=True)
+
+
+def main(exe, *, accounts=False):
     shell = Path(os.environ['LOCALAPPDATA']) / 'Programs/orca/resources/bin/orca.exe'
     root = Path(tempfile.mkdtemp(prefix='fh-orca-')).resolve()
     print('Temporary host', root, flush=True)
@@ -70,8 +121,25 @@ def main(exe):
             pass
 
         def do_POST(self):
-            requests.append(json.loads(self.rfile.read(int(self.headers['Content-Length']))))
-            if len(requests) == 1:
+            body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            requests.append((self.path, body) if accounts else body)
+            if accounts:
+                resume.wait(25)
+                reply = dict(
+                    status='completed',
+                    model='test-local',
+                    id='resp_1',
+                    usage={'input_tokens': 17, 'output_tokens': 4},
+                    output=[
+                        dict(
+                            type='message',
+                            role='assistant',
+                            id='msg_1',
+                            content=[{'type': 'output_text', 'text': 'LOCAL_ACCOUNT_OK'}],
+                        )
+                    ],
+                )
+            elif len(requests) == 1:
                 arrived.set()
                 resume.wait(14)
                 reply = tool('orca_write_file', path='bridge-fixture.txt', content='test')
@@ -99,6 +167,11 @@ def main(exe):
         ),
         encoding='utf8',
     )
+    if accounts:
+        env['TEST_LOCAL_PORT'] = str(server.server_port)
+        for name in ('a', 'b'):
+            subprocess.check_output([exe, 'account', 'add', name, '--json'], env=env, cwd=root, timeout=12)
+        subprocess.check_output([exe, 'account', 'use', 'b', '--json'], env=env, cwd=root, timeout=12)
     initial = call('status')['app']
     if initial.get('running') is not False:
         raise RuntimeError('Not an isolated instance')
@@ -132,12 +205,15 @@ def main(exe):
         print('Live catalog:', trust['state'], trust['automatic'], flush=True)
         assert trust['automatic'] == 1
         models = call('agent', 'models', '--agent', 'pi')['models']
-        assert [m['id'] for m in models] == ['freehand/test-local'], models
+        if not accounts:
+            assert [m['id'] for m in models] == ['freehand/test-local'], models
         print('Model discovery OK', flush=True)
         # Orca may create scripts only during chat startup. Pre-approve exact bundled hashes in this throw-away profile.
         grants = {str(root / 'profile/pi-native-chat' / name): digest for name, digest in BUILTIN.items()}
         (root / 'fh/orca-bridge').mkdir(exist_ok=True)
         (root / 'fh/orca-bridge/approvals.json').write_text(json.dumps({'extensions': grants, 'mcp': {}}))
+        if accounts:
+            return account_calls(call, models, root, requests, resume)
         launch = call(
             'agent',
             'launch',

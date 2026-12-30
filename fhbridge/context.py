@@ -248,7 +248,7 @@ def supplements(args, cwd, allowed):
     return text
 
 
-def fork_context(path, root, cwd, projects, tag):
+def fork_context(path, root, cwd, projects, tag, *, account=None):
     """Import completed user/assistant text only. Never clone paths, credentials, tool messages or instructions."""
     src = Path(path)
     if (
@@ -261,6 +261,8 @@ def fork_context(path, root, cwd, projects, tag):
     with src.open('rb') as f:
         header = json.loads(f.readline())
         origin = Path(header['cwd']).resolve()
+        if header.get('account') != account:
+            raise ValueError('Cannot fork from a different account.')
         if header.get('bridge') != tag or header.get('type') != 'session':
             raise ValueError('Cannot fork an unrelated provider session.')
         if origin != cwd:

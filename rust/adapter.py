@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 if not getattr(sys, 'frozen', False):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from fhbridge import VERSION, compat, context, diagnostics, integrations, native, plan
+from fhbridge import VERSION, accounts, compat, context, diagnostics, integrations, native, plan
 
 HOME = Path(os.environ.get('FREEHAND_HOME') or Path.home() / '.freehand').resolve()
 ROOT = HOME / 'orca-bridge' / 'sessions'
@@ -23,13 +23,26 @@ def worker():
     # All permissions are derived locally; the Rust host cannot assert a grant in its JSON.
     meta = request()
     cwd = Path.cwd().resolve()
+    base = Path(meta.get('base', HOME)).resolve()
+    key = meta.get('account')
+    if key is not None:
+        if accounts.folder(base, {'key': key}) != HOME:
+            raise compat.Incompatible('BAD_ACCOUNT_HOME', 'Invalid account directory')
+    elif base != HOME:
+        raise compat.Incompatible('BAD_ACCOUNT_HOME', 'Unregistered account directory')
     if meta['op'] == 'fork':
-        cfg = compat.read_json(HOME / 'config.json')
-        data = context.fork_context(meta['path'], ROOT, cwd, cfg.get('projects'), 'freehand.orca.v1')
+        cfg = compat.read_json(base / 'config.json')
+        if key:
+            accounts.named(base, HOME, key, compat.read_json(HOME / 'config.json')['model'])
+        data = context.fork_context(
+            meta['path'], ROOT, cwd, cfg.get('projects'), 'freehand.orca.v1', account=key
+        )
         native.emit('fork', data=data)
         return
     if meta['op'] == 'check':
-        if not context.report(HOME, cwd)['projectInstructions']:
+        if key:
+            accounts.named(base, HOME, key, compat.read_json(HOME / 'config.json')['model'])
+        if meta.get('trusted', True) and not context.report(base, cwd)['projectInstructions']:
             raise compat.Incompatible('TRUST_REVOKED', 'Project no longer trusted.')
         native.emit('ok')
         return
@@ -41,12 +54,13 @@ def worker():
     sid = meta['sid']
     if sid is not None and not compat.SID.fullmatch(sid):
         raise ValueError('Invalid session ID')
+    owner = accounts.check_turn(base, HOME, meta)
     opts = SimpleNamespace(**meta['options'])
-    features = plan.prepare(HOME, opts, cwd, sid, meta['fork'], meta['id'], meta['file'])
+    features = plan.prepare(HOME, opts, cwd, sid, meta['fork'], meta['id'], meta['file'], policy=base)
     # Keep extension settings available for authorization, but not in the harness environment.
     clean = compat.child_env(HOME)
-    for key in set(os.environ) - clean.keys():
-        del os.environ[key]
+    for variable in set(os.environ) - clean.keys():
+        del os.environ[variable]
     os.environ.update(clean)
     native.emit('accepted', protocol=1, trusted=features['trusted'], skipped=features['skippedMcp'])
     # No user content is transferred before preflight and no retries occur across this boundary.
@@ -55,6 +69,9 @@ def worker():
         return
     req = dict(
         **features,
+        policy=base,
+        account=key,
+        owner=owner,
         ticketProtocol=True,
         sid=sid,
         model=meta['model'],
@@ -78,6 +95,8 @@ def worker():
 
 
 def manage():
+    if sys.argv[1:2] == ['account']:
+        return accounts.manage(HOME, sys.argv[2:])
     parser = argparse.ArgumentParser(allow_abbrev=False)
     modes = parser.add_mutually_exclusive_group(required=True)
     for flag in ('doctor', 'orca-trust', 'approvals', 'diagnostics', 'locate'):
@@ -108,7 +127,7 @@ def manage():
     return integrations.approve(HOME, args)
 
 
-if __name__ == '__main__':
+def main():
     compat.prepare_process()
     if sys.argv[1:] == ['--ipc']:
         try:
@@ -118,7 +137,11 @@ if __name__ == '__main__':
             sys.exit(1)
     try:
         result = manage()
-    except (OSError, ValueError, TypeError, KeyError) as exc:
+    except (OSError, ValueError, TypeError, KeyError, ImportError) as exc:
         result = {'ok': False, 'errors': [getattr(exc, 'code', 'IO_FAILED')]}
     print(json.dumps(result, ensure_ascii=True))
     sys.exit(0 if result.get('ok', True) else 1)
+
+
+if __name__ == '__main__':
+    main()

@@ -6,8 +6,9 @@ from . import compat, context, integrations
 from .compat import read_json
 
 
-def prepare(home, options, cwd, sid, fork, bridge_id, path):
-    cfg = read_json(home / 'config.json')
+def prepare(home, options, cwd, sid, fork, bridge_id, path, *, policy=None):
+    policy = policy or home
+    cfg = read_json(policy / 'config.json')
     trusted = not options.no_context_files and context.trust(cwd, cfg.get('projects', {}))
     if sid and not trusted:
         prior = read_json(home / 'sessions' / sid / 'config.json')
@@ -26,5 +27,5 @@ def prepare(home, options, cwd, sid, fork, bridge_id, path):
         bridgeId=bridge_id,
         bridgeFile=str(path),
         background=os.environ.get('ORCA_PI_BACKGROUND_WORK_DIR'),
-        **integrations.options(options, home, cwd, trusted),
+        **integrations.options(options, policy, cwd, trusted),
     )

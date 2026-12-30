@@ -27,7 +27,8 @@ def runtime(home):
         raise ValueError('Unsupported Freehand layout')
     # The installed package has Python source. No Pi harness or copied vendor source is bundled.
     sys.dont_write_bytecode = True
-    sys.path.append(str(root))
+    if str(root) not in sys.path:
+        sys.path.append(str(root))
     import freehand
 
     if (
@@ -108,8 +109,13 @@ class Tools:
         return self.plugins.guarded(name, args, execute)
 
 
-def create_agent(module, folder, extra):
+def create_agent(module, folder, extra, before_request=None):
     class Hosted(module.Agent):
+        def call_model(self):
+            if before_request:
+                before_request(self.cfg)
+            return super().call_model()
+
         @property
         def tools(self):
             return [*super().tools, *extra.specs]
@@ -215,7 +221,8 @@ def hosted(home, req):
     session, hooks, module = runtime(home)
     cwd = Path.cwd().resolve()
     opts = dict(model=req['model'], reasoning_effort=req['level'])
-    allowed = context.trust(cwd, session.load_settings().get('projects', {})) and not req['noContext']
+    policy = req.get('policy', home)
+    allowed = context.report(policy, cwd)['projectInstructions'] and not req['noContext']
     if allowed != req['trusted']:
         raise compat.Incompatible('TRUST_CHANGED', 'Trust changed while launching.')
     if session.sessions_dir().resolve() != home / 'sessions':
@@ -248,14 +255,29 @@ def hosted(home, req):
         compat.save_json(folder / 'orca-context.json', {'requiresRecheck': True})
     emit('session', schema=1, id=folder.name, resumed=bool(sid))
     owned = edits.Edits(cwd, folder / 'orca-turns' / uuid.uuid4().hex)
-    with Integrations(req, home, folder) as plugins:
-        agent = create_agent(module, folder, Tools(owned, plugins))
+    with Integrations(req, policy, folder) as plugins:
+        check = None
+        if req.get('owner'):
+            from . import accounts
+
+            def check(cfg):
+                accounts.validate_runtime(policy, home, req, cfg)
+
+        agent = create_agent(module, folder, Tools(owned, plugins), check)
         session.apply_run_overrides(agent.cfg, opts)
+        if check:
+            check(agent.cfg)
         if session.credentials_problem(agent.cfg):
             emit('result', status='error', summary='Check your Freehand provider login.')
             return
         hooks.attach(agent, folder, cwd)
-        delivery = Delivery(agent, lambda: context.report(home, cwd)['projectInstructions'])
+
+        def live_allowed():
+            if check:
+                check(agent.cfg)
+            return not allowed or context.report(policy, cwd)['projectInstructions']
+
+        delivery = Delivery(agent, live_allowed)
         agent.steerable = True
         agent.observer = delivery.observe
         # Only this running agent sees the Orca instructions. Never overwrite Freehand prompt.md.

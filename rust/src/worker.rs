@@ -56,9 +56,23 @@ fn command(home: &Path) -> Result<Command> {
 }
 
 pub async fn manage(home: &Path, args: &[String]) -> Result<bool> {
+    let mut cmd = command(home)?;
+    let login = args.first().is_some_and(|v| v == "account")
+        && matches!(args.get(1).map(String::as_str), Some("add" | "login"));
+    // Tokio Command::output forces stderr into a pipe, hiding interactive browser-login hints.
+    let child = cmd
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(if login {
+            Stdio::inherit()
+        } else {
+            Stdio::null()
+        })
+        .spawn()?;
     let output = timeout(
-        Duration::from_secs(65),
-        command(home)?.args(args).stdin(Stdio::null()).output(),
+        Duration::from_secs(if login { 660 } else { 65 }),
+        child.wait_with_output(),
     )
     .await??;
     let mut report: Value = serde_json::from_slice(&output.stdout)
@@ -133,7 +147,15 @@ impl Worker {
         if let Some(s) = &log.sid {
             log.check_session(s)?;
         }
-        let req = json!({"op":"prepare","protocol":1,"sid":log.sid,"file":log.path,"id":log.id,"model":log.model,"level":log.level,"fork":if log.sid.is_none(){&log.fork}else{&Value::Null},"options":args.options});
+        if log.account.is_some() {
+            let check = crate::accounts::Catalog::read(&log.base)?
+                .select(Some(&log.public_id), Some(&log.path))?;
+            ensure!(
+                check.key == log.account && check.raw == log.model,
+                "Account registration changed"
+            );
+        }
+        let req = json!({"op":"prepare","account":log.account,"base":log.base,"protocol":1,"sid":log.sid,"file":log.path,"id":log.id,"model":log.model,"level":log.level,"fork":if log.sid.is_none(){&log.fork}else{&Value::Null},"options":args.options});
         let (mut worker, r) = Self::launch(&log.home, req).await?;
         ensure!(
             r["type"] == "accepted" && r["protocol"] == 1,

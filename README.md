@@ -1,8 +1,10 @@
 # FreehandOrca
 
+> **多账号派单**：[独立登录、按模型选择账号和历史会话位置](docs/accounts.md)。`desktop` 跟随桌面登录；命名账号独立绑定。
+
 > **已使用固定入口？** 请看[版本管理、部署、回退与会话存储](docs/launcher.md)。用 `versions` 查询、`rollback` 回退，勿再对固定入口使用旧的单文件安装命令。
 
-> **`rust-rewrite` 试验分支**：请先看 [Rust 2.0.0-alpha.1 试用、构建与测试](docs/rust-preview.md)。试验版是 Rust 主程序 + 同级 `FreehandRuntime` 子目录。以下 v1 的单文件安装指令不适用于试验版。
+> **`rust-rewrite` 试验分支**：请先看 [Rust 2.0.0-alpha.2 试用、构建与测试](docs/rust-preview.md)。试验版是 Rust 主程序 + 同级 `FreehandRuntime` 子目录。以下 v1 的单文件安装指令不适用于试验版。
 
 用 Orca 的 **Pi → 聊天（Chat）** 入口运行本机 Freehand。默认模型取自 Freehand 配置，不启动 Pi 的模型循环或 Pi 的系统提示生成器。Orca 的 Agent 名称仍是 Pi。
 
